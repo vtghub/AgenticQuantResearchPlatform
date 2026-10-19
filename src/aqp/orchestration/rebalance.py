@@ -115,7 +115,7 @@ class RebalancePipeline:
 
         # 3. target portfolio under hard limits
         account = self.p.broker.account()
-        prev = _current_weights(account.positions, account.equity, panel, ts)
+        prev = _current_weights(account.positions, account.equity)
         limits = load_limits(strategy, self.p.settings)
         target = build_target_portfolio(strategy, alpha_today, panel, ts, account.equity,
                                         prev_weights=prev, limits=limits,
@@ -157,13 +157,11 @@ def _as_map(s: pd.Series) -> dict[str, float]:
     return {str(k): float(v) for k, v in s.dropna().items()}
 
 
-def _current_weights(positions: dict[str, Any], nav: float, panel: PanelData,
-                     ts: pd.Timestamp) -> pd.Series:
+def _current_weights(positions: dict[str, Any], nav: float) -> pd.Series:
+    """Weights on the broker's own marks, i.e. the same price basis as ``nav``."""
     if not positions or nav <= 0:
         return pd.Series(dtype=float)
-    px = panel.field("close").loc[ts]
-    w = {s: p.quantity * float(px.get(s, p.avg_cost)) / nav for s, p in positions.items()}
-    return pd.Series(w, dtype=float)
+    return pd.Series({s: p.market_value / nav for s, p in positions.items()}, dtype=float)
 
 
 def _summary(t: TargetPortfolio, panel: PanelData) -> dict[str, Any]:

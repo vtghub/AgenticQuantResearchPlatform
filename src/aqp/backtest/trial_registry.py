@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from datetime import datetime
 
 import numpy as np
@@ -54,17 +55,40 @@ class TrialRegistry:
             s.commit()
         return row.id
 
+    def record_screen(self, family: str, name: str, sharpe: float, n_obs: int,
+                      payload: dict[str, object] | None = None) -> str:
+        """Record a non-backtest trial (e.g. a factor screen) for multiple-testing counts.
+
+        Every hypothesis looked at counts toward the Deflated Sharpe of whatever is
+        finally selected, not just full backtests. ``sharpe`` should be the screen's
+        annualised Sharpe (e.g. the factor's long-short Sharpe).
+        """
+        trial_id = f"screen_{uuid.uuid4().hex[:16]}"
+        row = BacktestTrial(
+            id=trial_id, family=family, strategy=name,
+            config_hash="screen", sharpe=float(sharpe), n_obs=int(n_obs),
+            created_at=utcnow(), result_json=payload or {},
+        )
+        with Session(self.engine) as s:
+            s.add(row)
+            s.commit()
+        return trial_id
+
     def n_trials(self, family: str) -> int:
         with Session(self.engine) as s:
             stmt = select(func.count()).select_from(BacktestTrial)
             n = s.scalar(stmt.where(BacktestTrial.family == family))
         return int(n or 0)
 
-    def sharpes(self, family: str) -> list[float]:
+    def sharpes(self, family: str, kind: str = "all") -> list[float]:
+        """Trial Sharpes; ``kind`` = "all" | "backtest" (excludes screens) | "screen"."""
+        stmt = select(BacktestTrial.sharpe).where(BacktestTrial.family == family)
+        if kind == "backtest":
+            stmt = stmt.where(BacktestTrial.config_hash != "screen")
+        elif kind == "screen":
+            stmt = stmt.where(BacktestTrial.config_hash == "screen")
         with Session(self.engine) as s:
-            rows = s.scalars(
-                select(BacktestTrial.sharpe).where(BacktestTrial.family == family)
-            ).all()
+            rows = s.scalars(stmt).all()
         return [float(x) for x in rows]
 
     def sharpe_std(self, family: str) -> float:

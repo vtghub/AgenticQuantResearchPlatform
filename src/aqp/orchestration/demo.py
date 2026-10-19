@@ -16,6 +16,7 @@ import pandas as pd
 from aqp.core.config import Settings
 from aqp.core.db import make_engine
 from aqp.core.panel import PanelData
+from aqp.decisions import DecisionRegistry, DecisionService, DecisionStore, RuleProvider
 from aqp.execution import SimBroker
 from aqp.llm.router import LLMRouter
 from aqp.orchestration.platform import build_platform
@@ -42,7 +43,12 @@ def run_demo(workdir: Path, *, approver: str | None = "human:demo",
                         agents_enabled=router not in (None, False))
     panel: PanelData = make_panel(SyntheticSpec(n_symbols=n_symbols, n_days=n_days))
     broker = SimBroker(initial_cash=settings.sim_initial_cash)
-    platform = build_platform(settings, engine=make_engine(settings.db_url), router=router,
+    engine = make_engine(settings.db_url)
+    decisions = None
+    if router in (None, False):  # fully deterministic demo: rule-based decisions only
+        decisions = DecisionService(DecisionRegistry.from_settings(settings), [RuleProvider()],
+                                    DecisionStore(engine), enabled=True)
+    platform = build_platform(settings, engine=engine, router=router, decisions=decisions,
                               broker=broker, load_panel=lambda _s, _e: panel,
                               panel_fields=panel.available_fields)
     rr = ResearchCycle(platform).run(panel, n_proposals=2, max_themes=1,

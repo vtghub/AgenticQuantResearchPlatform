@@ -139,7 +139,7 @@ class ResearchCycle:
                 report.factors.append(self._vet(proposal, ins, report))
         report.candidates = [f.name for f in self.p.factor_registry.list(FactorStatus.CANDIDATE)]
         if report.candidates:
-            self._build_strategy(ins, panel, holdout_start, strategy_name, report)
+            self._build_strategy(ins, holdout_start, strategy_name, report)
         else:
             report.notes.append("no candidate factors; no strategy proposed")
         return report
@@ -147,11 +147,12 @@ class ResearchCycle:
     # ----------------------------------------------------------- library
     def _seed_library(self, ins: PanelData, report: ResearchReport) -> None:
         reg = self.p.factor_registry
-        existing = {f.name for f in reg.list()}
+        frozen = {f.name for f in reg.list()
+                  if f.status in (FactorStatus.PROMOTED, FactorStatus.RETIRED)}
         for spec in available_factors(ins):
-            if spec.name in existing:
+            if spec.name in frozen:  # promoted/retired factors are not re-screened here
                 continue
-            reg.register(spec)
+            reg.register(spec)  # idempotent; library factors are re-screened on new data
             ev = self._evaluate(spec, ins)
             status = FactorStatus.CANDIDATE if ev.passed else FactorStatus.REJECTED
             self._set_status(spec.name, status, "; ".join(ev.notes) or "library screen")
@@ -238,7 +239,7 @@ class ResearchCycle:
 
     def _critic(self, spec: FactorSpec, ev: FactorEvaluation, out: FactorOutcome,
                 ins: PanelData, report: ResearchReport) -> list[str]:
-        n_trials = self.p.trials.n_trials(FAMILY) + len(report.factors)
+        n_trials = self.p.trials.n_trials(FAMILY)
         res = self.p.critic_agent.run(CriticInput(
             factor=FactorProposal(name=spec.name, expression=spec.expression,
                                   family=spec.family, rationale=spec.rationale),
@@ -260,7 +261,7 @@ class ResearchCycle:
         return issues
 
     # ------------------------------------------------------- strategy
-    def _build_strategy(self, ins: PanelData, full: PanelData, holdout_start: pd.Timestamp,
+    def _build_strategy(self, ins: PanelData, holdout_start: pd.Timestamp,
                         name: str, report: ResearchReport) -> None:
         reg = self.p.factor_registry
         cands = reg.list(FactorStatus.CANDIDATE)
@@ -323,6 +324,8 @@ class ResearchCycle:
     def _evaluate(self, spec: FactorSpec, ins: PanelData) -> FactorEvaluation:
         ev = evaluate_factor(spec, ins).evaluation
         self.p.factor_registry.add_evaluation(ev)
+        self.p.trials.record_screen(FAMILY, spec.name, ev.long_short_sharpe, ev.n_dates,
+                                    {"expression": spec.expression, "passed": ev.passed})
         self._set_status(spec.name, FactorStatus.EVALUATED, "evaluated in-sample")
         return ev
 

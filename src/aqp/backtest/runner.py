@@ -18,6 +18,9 @@ from aqp.core.schemas import BacktestConfig
 log = get_logger(__name__)
 
 
+MIN_EMPIRICAL_TRIALS = 10
+
+
 class BacktestRunner:
     def __init__(self, registry: TrialRegistry) -> None:
         self.registry = registry
@@ -51,10 +54,18 @@ class BacktestRunner:
             res.fold_sharpe_std = fold_dispersion(folds)
         except BacktestError as exc:
             res.notes.append(f"walk-forward skipped: {exc}")
-        prior = self.registry.sharpes(family)
-        sharpes = [*prior, res.metrics.sharpe]
-        n_trials = len(sharpes)
-        sr_std = float(np.std(sharpes, ddof=1)) if n_trials >= 2 else 0.0
+        # Multiple testing: N counts *every* hypothesis examined in the family (factor
+        # screens + backtests). The null dispersion of Sharpe across trials is estimated
+        # empirically only from >= MIN_EMPIRICAL comparable backtests; otherwise we use
+        # the theoretical std of an annualised Sharpe under the null, sqrt(252 / T).
+        # Empirical dispersion over heterogeneous trials (gross factor screens with real
+        # signal vs one net strategy) overstates "luck" and over-deflates.
+        n_trials = self.registry.n_trials(family) + 1
+        comparable = [*self.registry.sharpes(family, kind="backtest"), res.metrics.sharpe]
+        if len(comparable) >= MIN_EMPIRICAL_TRIALS:
+            sr_std = float(np.std(comparable, ddof=1))
+        else:
+            sr_std = float(np.sqrt(252.0 / max(res.metrics.n_days, 2)))
         res.n_trials = n_trials
         psr = probabilistic_sharpe_ratio(out.returns)
         dsr = deflated_sharpe_ratio(out.returns, n_trials, sr_std)

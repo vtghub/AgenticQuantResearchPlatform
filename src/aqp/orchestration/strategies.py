@@ -57,6 +57,9 @@ class StrategyStore:
             row = s.get(StrategyRow, name)
             if row is None:
                 raise AQPError(f"unknown strategy '{name}'")
+            if row.status != StrategyStatus.DRAFT.value:
+                raise AQPError(f"strategy '{name}' is {row.status}; only DRAFT can be activated "
+                               "(re-run research to create a new draft)")
             row.status, row.approved_by, row.updated_at = (
                 StrategyStatus.ACTIVE.value, approver, utcnow())
 

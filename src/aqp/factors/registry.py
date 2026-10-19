@@ -41,8 +41,9 @@ S = FactorStatus
 ALLOWED_TRANSITIONS: Mapping[FactorStatus, frozenset[FactorStatus]] = {
     S.PROPOSED: frozenset({S.EVALUATED, S.REJECTED, S.RETIRED}),
     S.EVALUATED: frozenset({S.CANDIDATE, S.REJECTED, S.RETIRED}),
-    S.CANDIDATE: frozenset({S.PROMOTED, S.REJECTED, S.RETIRED}),
-    S.REJECTED: frozenset({S.RETIRED}),
+    # CANDIDATE/REJECTED -> EVALUATED: periodic re-screening on new data.
+    S.CANDIDATE: frozenset({S.PROMOTED, S.REJECTED, S.EVALUATED, S.RETIRED}),
+    S.REJECTED: frozenset({S.EVALUATED, S.RETIRED}),
     S.PROMOTED: frozenset({S.RETIRED}),
     S.RETIRED: frozenset(),
 }

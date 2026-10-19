@@ -1,8 +1,11 @@
 """S&P 500 membership reconstructed from Wikipedia.
 
-Method: start from today's constituents and walk the "Selected changes" table
-backwards (a symbol *added* on D was not a member before D; one *removed* on D
-was a member before D). Limitations -- be honest about survivorship:
+Method: start from today's constituents and walk the change table backwards
+(a symbol *added* on D was not a member before D; one *removed* on D was a
+member before D). Since 2026 Wikipedia keeps the change table on a separate
+page ("Historical components of the S&P 500"); older snapshots had it on the
+constituents page, so both layouts are supported. Limitations -- be honest
+about survivorship:
 
 * Wikipedia's change table is "selected": early history (pre ~2000) is
   incomplete and some changes (ticker renames, spin-offs) are missing, so
@@ -31,17 +34,33 @@ from aqp.core.logging import get_logger
 log = get_logger(__name__)
 
 WIKI_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-_UA = "AQP-research/0.1 (https://example.com/aqp; aqp@example.com)"
+HISTORY_URL = "https://en.wikipedia.org/wiki/Historical_components_of_the_S%26P_500"
 _FAR_PAST = pd.Timestamp("1900-01-01")
 _FAR_FUTURE = pd.Timestamp("2200-01-01")
 
 
-def parse_tables(html: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (constituents[symbol, sector], changes[date, added, removed])."""
+def _read_tables(html: str) -> list[pd.DataFrame]:
     try:
-        tables = pd.read_html(io.StringIO(html))
+        return pd.read_html(io.StringIO(html))
     except ValueError as exc:
         raise DataSourceError(f"no tables found in S&P 500 page: {exc}") from exc
+
+
+def has_changes_table(html: str) -> bool:
+    return any(
+        isinstance(t.columns, pd.MultiIndex)
+        and {"Added", "Removed"} <= {str(c[0]).strip() for c in t.columns}
+        for t in _read_tables(html)
+    )
+
+
+def parse_tables(html: str, *extra_html: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return (constituents[symbol, sector], changes[date, added, removed]).
+
+    Tables are searched across ``html`` and any ``extra_html`` pages (the change
+    table moved to its own Wikipedia page in 2026).
+    """
+    tables = [t for page in (html, *extra_html) for t in _read_tables(page)]
     cons: pd.DataFrame | None = None
     chg: pd.DataFrame | None = None
     for t in tables:
@@ -131,10 +150,10 @@ class SP500UniverseSource:
         wait=wait_exponential(multiplier=1, max=10),
         reraise=True,
     )
-    def _download(self) -> str:
+    def _download(self, url: str) -> str:
         client = self._client or httpx.Client(timeout=30.0, follow_redirects=True)
         try:
-            resp = client.get(WIKI_URL, headers={"User-Agent": _UA})
+            resp = client.get(url, headers={"User-Agent": get_settings().sec_user_agent})
         finally:
             if self._client is None:
                 client.close()
@@ -142,13 +161,13 @@ class SP500UniverseSource:
             raise DataSourceError(f"Wikipedia HTTP {resp.status_code}")
         return resp.text
 
-    def _load_html(self) -> str:
-        if self._html is not None:
+    def _load_html(self, url: str = WIKI_URL, filename: str = "sp500.html") -> str:
+        if self._html is not None and url == WIKI_URL:
             return self._html
-        path = self.cache_dir / "sp500.html"
+        path = self.cache_dir / filename
         if path.exists() and (time.time() - path.stat().st_mtime) < self.ttl:
             return path.read_text(encoding="utf-8")
-        text = self._download()
+        text = self._download(url)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(text, encoding="utf-8")
@@ -157,7 +176,12 @@ class SP500UniverseSource:
 
     def _tables(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         if self._parsed is None:
-            self._parsed = parse_tables(self._load_html())
+            main = self._load_html()
+            if has_changes_table(main):
+                self._parsed = parse_tables(main)
+            else:
+                history = self._load_html(HISTORY_URL, "sp500_history.html")
+                self._parsed = parse_tables(main, history)
         return self._parsed
 
     def current_symbols(self) -> list[str]:
