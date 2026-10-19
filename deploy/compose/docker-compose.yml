@@ -1,0 +1,300 @@
+# AQP local stack.  Run from repo root:
+#   docker compose --env-file .env -f deploy/compose/docker-compose.yml up -d --build
+# Profiles: jobs (one-shot ingest/research/rebalance), orchestration (prefect),
+#           tracking (mlflow), observability (prometheus, grafana, langfuse).
+name: aqp
+
+x-aqp-image: &aqp-image
+  image: ${AQP_IMAGE:-ghcr.io/owner/aqp:latest}
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+
+x-aqp-env: &aqp-env
+  AQP_ENV: ${AQP_ENV:-dev}
+  AQP_LOG_LEVEL: ${AQP_LOG_LEVEL:-INFO}
+  AQP_LOG_JSON: "true"
+  AQP_DB_URL: postgresql+psycopg://${POSTGRES_USER:-aqp}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aqp}
+  AQP_STORE_URL: s3://${AQP_BUCKET:-aqp}/store
+  # s3fs / aiobotocore pick up the MinIO endpoint and credentials from these.
+  AWS_ENDPOINT_URL: http://minio:9000
+  FSSPEC_S3_ENDPOINT_URL: http://minio:9000
+  AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-aqpminio}
+  AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+  AWS_DEFAULT_REGION: us-east-1
+  AQP_OLLAMA_BASE_URL: http://ollama:11434
+  AQP_REQUIRE_ORDER_APPROVAL: ${AQP_REQUIRE_ORDER_APPROVAL:-true}
+  AQP_BROKER: ${AQP_BROKER:-sim}
+  AQP_LLM_DAILY_BUDGET_USD: ${AQP_LLM_DAILY_BUDGET_USD:-0}
+  AQP_SEC_USER_AGENT: ${AQP_SEC_USER_AGENT:-AQP research aqp@example.com}
+  AQP_FRED_API_KEY: ${AQP_FRED_API_KEY:-}
+  AQP_OPENAI_API_KEY: ${AQP_OPENAI_API_KEY:-}
+  AQP_ALPACA_API_KEY: ${AQP_ALPACA_API_KEY:-}
+  AQP_ALPACA_SECRET_KEY: ${AQP_ALPACA_SECRET_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+
+x-aqp-job: &aqp-job
+  <<: *aqp-image
+  environment: *aqp-env
+  healthcheck:
+    disable: true            # the image HEALTHCHECK targets the API only
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - aqp-var:/app/var
+  depends_on:
+    aqp-db-init:
+      condition: service_completed_successfully
+    minio-init:
+      condition: service_completed_successfully
+  networks: [aqp]
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aqp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-aqp}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports: ["127.0.0.1:5432:5432"]
+    networks: [aqp]
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aqpminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    networks: [aqp]
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aqpminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+      AQP_BUCKET: ${AQP_BUCKET:-aqp}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing "local/$$AQP_BUCKET"
+        mc mb --ignore-existing local/mlflow
+    restart: "no"
+    networks: [aqp]
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    ports: ["127.0.0.1:11434:11434"]
+    networks: [aqp]
+    # GPU (optional, NVIDIA): uncomment
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    # Models are large (2-5 GB each); first run takes a while. Edit the list to taste.
+    command: ["ollama pull llama3.2 && ollama pull qwen2.5:7b"]
+    restart: "no"
+    networks: [aqp]
+
+  aqp-db-init:
+    <<: *aqp-job
+    command: ["db", "init"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  aqp-api:
+    <<: *aqp-image
+    command: ["api", "--host", "0.0.0.0", "--port", "8000"]
+    restart: unless-stopped
+    environment: *aqp-env
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - aqp-var:/app/var
+    depends_on:
+      aqp-db-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      ollama:
+        condition: service_healthy
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [aqp]
+
+  # ---- one-shot jobs: docker compose --profile jobs run --rm aqp-ingest ----
+  aqp-ingest:
+    <<: *aqp-job
+    profiles: [jobs]
+    command: ["ingest", "--start", "${AQP_INGEST_START:-2015-01-01}"]
+    restart: "no"
+
+  aqp-research:
+    <<: *aqp-job
+    profiles: [jobs]
+    command: ["research", "--cycles", "1"]
+    restart: "no"
+
+  aqp-rebalance:
+    <<: *aqp-job
+    profiles: [jobs]
+    # Only creates a PENDING_APPROVAL batch while AQP_REQUIRE_ORDER_APPROVAL=true.
+    command: ["rebalance", "--strategy", "${AQP_STRATEGY:-long_only_demo}"]
+    restart: "no"
+
+  # ---- orchestration ----
+  prefect:
+    image: prefecthq/prefect:3-latest
+    profiles: [orchestration]
+    restart: unless-stopped
+    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
+    environment:
+      PREFECT_API_URL: http://127.0.0.1:4200/api
+    volumes:
+      - prefect:/root/.prefect
+    ports: ["127.0.0.1:4200:4200"]
+    networks: [aqp]
+
+  # ---- experiment tracking ----
+  mlflow:
+    image: python:3.12-slim
+    profiles: [tracking]
+    restart: unless-stopped
+    command:
+      - /bin/sh
+      - -c
+      - >
+        pip install --no-cache-dir mlflow==2.16.2 boto3 &&
+        mlflow server --host 0.0.0.0 --port 5000
+        --backend-store-uri sqlite:////mlflow/mlflow.db
+        --artifacts-destination s3://mlflow --serve-artifacts
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-aqpminio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - mlflow:/mlflow
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    ports: ["127.0.0.1:5000:5000"]
+    networks: [aqp]
+
+  # ---- observability ----
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: [observability]
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [aqp]
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana:/var/lib/grafana
+    depends_on: [prometheus]
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [aqp]
+
+  langfuse-db:
+    image: postgres:16
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:?set LANGFUSE_DB_PASSWORD in .env}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfusedb:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [aqp]
+
+  langfuse:
+    image: langfuse/langfuse:2
+    profiles: [observability]
+    restart: unless-stopped
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@langfuse-db:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?set LANGFUSE_NEXTAUTH_SECRET in .env}
+      SALT: ${LANGFUSE_SALT:?set LANGFUSE_SALT in .env}
+      TELEMETRY_ENABLED: "false"
+    ports: ["127.0.0.1:3001:3000"]
+    networks: [aqp]
+
+networks:
+  aqp:
+
+volumes:
+  pgdata:
+  miniodata:
+  ollama:
+  aqp-var:
+  prefect:
+  mlflow:
+  prometheus:
+  grafana:
+  langfusedb:

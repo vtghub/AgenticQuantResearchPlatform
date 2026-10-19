@@ -1,0 +1,70 @@
+# kind / k3d laptop profile:
+#   helm upgrade --install aqp deploy/helm/aqp -n aqp --create-namespace -f deploy/helm/aqp/values-local.yaml
+# The image is built locally and loaded into the cluster (`kind load docker-image aqp:dev`).
+image:
+  repository: aqp
+  tag: dev
+  pullPolicy: IfNotPresent
+
+app:
+  env: dev
+  logLevel: DEBUG
+
+api:
+  replicaCount: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  autoscaling:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false          # single replica: a PDB would block node drains
+
+service:
+  type: ClusterIP
+
+# DEV-ONLY credentials for a throwaway local cluster. Never reuse them anywhere else.
+postgresql:
+  enabled: true
+  auth:
+    password: dev-only-postgres
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  persistence: {size: 2Gi}
+
+minio:
+  enabled: true
+  auth:
+    rootPassword: dev-only-minio-secret
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 300m, memory: 512Mi}
+  persistence: {size: 5Gi}
+
+ollama:
+  enabled: true
+  models: ["llama3.2"]       # ~2 GB; the only model needed for the local demo
+  resources:
+    requests: {cpu: 500m, memory: 2Gi}
+    limits: {cpu: "4", memory: 6Gi}
+  persistence: {size: 8Gi}
+
+cronjobs:
+  ingest:
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {cpu: "1", memory: 1536Mi}
+  rebalance:
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {cpu: "1", memory: 1536Mi}
+  research:
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}
+
+dbInit:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}

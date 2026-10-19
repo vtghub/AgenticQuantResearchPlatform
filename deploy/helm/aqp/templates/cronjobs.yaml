@@ -1,0 +1,66 @@
+{{- range $name, $job := .Values.cronjobs }}
+{{- if $job.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "aqp.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "aqp.labels" (dict "ctx" $ "component" $name) | nindent 4 }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: {{ $job.concurrencyPolicy | default "Forbid" }}
+  startingDeadlineSeconds: {{ $job.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: {{ $job.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ $job.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ $job.backoffLimit }}
+      activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          annotations:
+            checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+          labels:
+            {{- include "aqp.selectorLabels" (dict "ctx" $ "component" $name) | nindent 12 }}
+            aqp.io/client: "true"
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "aqp.serviceAccountName" $ }}
+          automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "aqp.podSecurityContext" $ | nindent 12 }}
+          containers:
+            - name: {{ $name }}
+              image: {{ include "aqp.image" $ | quote }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              args:
+                {{- toYaml $job.args | nindent 16 }}
+              env:
+                {{- include "aqp.env" $ | nindent 16 }}
+              envFrom:
+                {{- include "aqp.envFrom" $ | nindent 16 }}
+              resources:
+                {{- toYaml $job.resources | nindent 16 }}
+              securityContext:
+                {{- include "aqp.containerSecurityContext" $ | nindent 16 }}
+              volumeMounts:
+                {{- include "aqp.volumeMounts" $ | nindent 16 }}
+          volumes:
+            {{- include "aqp.volumes" $ | nindent 12 }}
+          {{- with $.Values.api.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.api.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,175 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* 1. Default deny for every pod of this release. */ -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-default-deny
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+{{- /* 2. API ingress. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-allow-api-ingress
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aqp.selectorLabels" (dict "ctx" . "component" "api") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: {{ .Values.api.port }}, protocol: TCP}
+      {{- with .Values.networkPolicy.apiAllowFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- /* 3. Egress for AQP clients (api, cronjobs, hook jobs): DNS, in-cluster backends, internet 443. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-allow-client-egress
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      aqp.io/client: "true"
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- if .Values.postgresql.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aqp.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 14 }}
+      ports:
+        - {port: 5432, protocol: TCP}
+    {{- else }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: {{ .Values.externalDatabase.port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.minio.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aqp.selectorLabels" (dict "ctx" . "component" "minio") | nindent 14 }}
+      ports:
+        - {port: 9000, protocol: TCP}
+    {{- end }}
+    {{- if .Values.ollama.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aqp.selectorLabels" (dict "ctx" . "component" "ollama") | nindent 14 }}
+      ports:
+        - {port: 11434, protocol: TCP}
+    {{- end }}
+    # Public internet over TLS only (market data, free LLM APIs, object storage); private ranges excluded.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - {port: 443, protocol: TCP}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if .Values.postgresql.enabled }}
+---
+{{- /* 4. Backend ingress: only AQP clients may reach postgres / minio / ollama. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-allow-postgres-ingress
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aqp.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              aqp.io/client: "true"
+      ports:
+        - {port: 5432, protocol: TCP}
+{{- end }}
+{{- if .Values.minio.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-allow-minio-ingress
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aqp.selectorLabels" (dict "ctx" . "component" "minio") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              aqp.io/client: "true"
+      ports:
+        - {port: 9000, protocol: TCP}
+{{- end }}
+{{- if .Values.ollama.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aqp.fullname" . }}-allow-ollama
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "networkpolicy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aqp.selectorLabels" (dict "ctx" . "component" "ollama") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              aqp.io/client: "true"
+      ports:
+        - {port: 11434, protocol: TCP}
+  egress:
+    # DNS + HTTPS to pull models from the Ollama registry.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - {port: 443, protocol: TCP}
+{{- end }}
+{{- end }}

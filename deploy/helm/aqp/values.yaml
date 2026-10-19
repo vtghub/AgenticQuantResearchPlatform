@@ -1,0 +1,238 @@
+# Default values for the AQP chart. See values-local.yaml (kind/k3d) and values-oci.yaml (Oracle Always Free OKE).
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/OWNER/aqp
+  tag: ""                     # defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []          # e.g. [{name: ghcr-pull}] for a private GHCR/OCIR repo
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false   # AQP never talks to the Kubernetes API
+
+# ---------------------------------------------------------------- application
+app:
+  env: prod                   # AQP_ENV
+  logLevel: INFO
+  broker: sim                 # sim | alpaca_paper (paper trading only; keys go in secretEnv)
+  llmDailyBudgetUsd: 0        # 0 = free models only
+  # SAFETY: keep true. Rebalance jobs only create PENDING_APPROVAL batches; a human approves.
+  requireOrderApproval: true
+  secUserAgent: "AQP research you@example.com"   # SEC requires a contact in the UA
+  extraEnv: []                # extra plain env entries: [{name: X, value: y}]
+
+# Policy YAML mounted at AQP_CONFIG_DIR=/etc/aqp/config.  Empty = use files/*.yaml bundled in the chart.
+# Provide a full YAML string to override (e.g. --set-file config.limits=my-limits.yaml).
+config:
+  limits: ""
+  llm: ""
+  decisions: ""
+
+# ---------------------------------------------------------------- secrets
+# Either let the chart create a Secret from values, or point at your own (existingSecret).
+# Required keys in an existing Secret:
+#   AQP_DB_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+#   + POSTGRES_PASSWORD (if postgresql.enabled) and MINIO_ROOT_USER/MINIO_ROOT_PASSWORD (if minio.enabled)
+# Optional keys: GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, AQP_FRED_API_KEY,
+#   AQP_OPENAI_API_KEY, AQP_ALPACA_API_KEY, AQP_ALPACA_SECRET_KEY
+existingSecret: ""
+# Chart-created Secret only. Empty values are skipped. Prefer --set-file / existingSecret over committing values.
+secretEnv:
+  GEMINI_API_KEY: ""
+  GROQ_API_KEY: ""
+  OPENROUTER_API_KEY: ""
+  AQP_FRED_API_KEY: ""
+  AQP_OPENAI_API_KEY: ""
+  AQP_ALPACA_API_KEY: ""
+  AQP_ALPACA_SECRET_KEY: ""
+
+# ---------------------------------------------------------------- API
+api:
+  replicaCount: 2
+  port: 8000
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1536Mi}
+  probes:
+    startup:   {path: /healthz, failureThreshold: 30, periodSeconds: 5}
+    liveness:  {path: /healthz, periodSeconds: 20, timeoutSeconds: 3, failureThreshold: 3}
+    readiness: {path: /readyz,  periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3}
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 75
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1           # disable when running a single replica, or drains block
+  scrapeAnnotations: true     # prometheus.io/* annotations on API pods
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: aqp.example.com
+      paths: [{path: /, pathType: Prefix}]
+  tls: []
+
+# Scratch space for /app/var (HOME-like caches, local data if AQP_STORE_URL is not s3://)
+scratch:
+  sizeLimit: 2Gi
+
+# ---------------------------------------------------------------- scheduled jobs
+# Schedules are UTC. concurrencyPolicy Forbid: never overlap runs of the same job.
+cronjobs:
+  ingest:
+    enabled: true
+    schedule: "30 22 * * 1-5"          # weekdays 22:30 UTC (after US close)
+    # Assumes `aqp ingest --start` is incremental/idempotent (only fetches missing days).
+    args: ["ingest", "--start", "2015-01-01"]
+    concurrencyPolicy: Forbid
+    backoffLimit: 2
+    activeDeadlineSeconds: 7200
+    startingDeadlineSeconds: 1800
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+  rebalance:
+    enabled: true
+    schedule: "0 23 * * 1-5"           # weekdays 23:00 UTC
+    # Produces a PENDING_APPROVAL batch only (AQP_REQUIRE_ORDER_APPROVAL=true).
+    args: ["rebalance", "--strategy", "long_only_demo"]
+    concurrencyPolicy: Forbid
+    backoffLimit: 1
+    activeDeadlineSeconds: 3600
+    startingDeadlineSeconds: 1800
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+  research:
+    enabled: true
+    schedule: "0 2 * * 6"              # Saturday 02:00 UTC
+    args: ["research", "--cycles", "1"]
+    concurrencyPolicy: Forbid
+    backoffLimit: 1
+    activeDeadlineSeconds: 14400
+    startingDeadlineSeconds: 3600
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    resources:
+      requests: {cpu: 500m, memory: 2Gi}
+      limits: {cpu: "2", memory: 4Gi}
+
+# `aqp db init` runs as a Helm hook Job.  It is post-install/post-upgrade (not pre-) on purpose: the
+# in-cluster Postgres, Secret and ConfigMap do not exist yet during pre-install. API readiness
+# (/readyz) keeps traffic away until the DB is reachable.
+dbInit:
+  enabled: true
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+# ---------------------------------------------------------------- Ollama (local LLM)
+ollama:
+  enabled: true
+  image:
+    repository: ollama/ollama
+    tag: latest               # pin in production
+    pullPolicy: IfNotPresent
+  models: ["llama3.2", "qwen2.5:7b"]    # pulled by a sidecar; idempotent
+  resources:
+    requests: {cpu: "1", memory: 4Gi}
+    limits: {cpu: "3", memory: 8Gi}
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  gpu:
+    enabled: false            # NVIDIA: requires the device plugin
+    count: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# External Ollama (when ollama.enabled=false)
+externalOllama:
+  url: ""
+
+# ---------------------------------------------------------------- Postgres (simple StatefulSet; no subchart)
+postgresql:
+  enabled: true
+  image: {repository: postgres, tag: "16", pullPolicy: IfNotPresent}
+  auth:
+    username: aqp
+    database: aqp
+    password: ""              # empty => random, kept across upgrades via lookup
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  persistence:
+    size: 10Gi
+    storageClass: ""
+  nodeSelector: {}
+
+# Used when postgresql.enabled=false (e.g. OCI Autonomous DB is NOT Postgres; use Neon/Supabase free tier).
+externalDatabase:
+  url: ""                     # postgresql+psycopg://user:pass@host:5432/db?sslmode=require
+  port: 5432                  # egress NetworkPolicy port
+
+# ---------------------------------------------------------------- MinIO (simple StatefulSet; no subchart)
+minio:
+  enabled: true
+  image: {repository: minio/minio, tag: latest, pullPolicy: IfNotPresent}   # pin in production
+  mcImage: {repository: minio/mc, tag: latest, pullPolicy: IfNotPresent}
+  auth:
+    rootUser: aqpminio
+    rootPassword: ""          # empty => random (kept across upgrades)
+  bucket: aqp
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  nodeSelector: {}
+
+# Used when minio.enabled=false (e.g. OCI Object Storage S3 compatibility API, AWS S3, R2)
+externalObjectStore:
+  storeUrl: ""                # s3://bucket/prefix
+  endpointUrl: ""             # https://<ns>.compat.objectstorage.<region>.oraclecloud.com ("" for AWS)
+  region: us-east-1
+  accessKeyId: ""             # chart-created Secret only
+  secretAccessKey: ""
+
+# ---------------------------------------------------------------- network policy
+networkPolicy:
+  enabled: true
+  # Who may reach the API. Empty = any source on the API port (needed for most ingress controllers).
+  # Example: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+  apiAllowFrom: []
+  # Extra egress rules for AQP pods, raw NetworkPolicy egress entries (e.g. external Postgres on a private IP).
+  extraEgress: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}

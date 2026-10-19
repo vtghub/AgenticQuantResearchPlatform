@@ -1,0 +1,128 @@
+{{- if .Values.ollama.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aqp.fullname" . }}-ollama
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "ollama") | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.ollama.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.ollama.persistence.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aqp.fullname" . }}-ollama
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "ollama") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # RWO volume: never run two pods at once
+  selector:
+    matchLabels:
+      {{- include "aqp.selectorLabels" (dict "ctx" . "component" "ollama") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aqp.selectorLabels" (dict "ctx" . "component" "ollama") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "aqp.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: ollama
+          image: "{{ .Values.ollama.image.repository }}:{{ .Values.ollama.image.tag }}"
+          imagePullPolicy: {{ .Values.ollama.image.pullPolicy }}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
+            - {name: OLLAMA_MODELS, value: /models}
+            - {name: OLLAMA_KEEP_ALIVE, value: 10m}
+          ports:
+            - {name: http, containerPort: 11434, protocol: TCP}
+          startupProbe:
+            httpGet: {path: /, port: http}
+            failureThreshold: 60
+            periodSeconds: 5
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              {{- toYaml .Values.ollama.resources.requests | nindent 14 }}
+            limits:
+              {{- toYaml .Values.ollama.resources.limits | nindent 14 }}
+              {{- if .Values.ollama.gpu.enabled }}
+              nvidia.com/gpu: {{ .Values.ollama.gpu.count }}
+              {{- end }}
+          securityContext:
+            {{- include "aqp.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: models, mountPath: /models}
+            - {name: tmp, mountPath: /tmp}
+        # Sidecar: waits for the server, pulls the configured models (idempotent), then idles.
+        - name: model-puller
+          image: "{{ .Values.ollama.image.repository }}:{{ .Values.ollama.image.tag }}"
+          imagePullPolicy: {{ .Values.ollama.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              until ollama list >/dev/null 2>&1; do sleep 3; done
+              for m in {{ join " " .Values.ollama.models }}; do
+                echo "pulling $m"
+                ollama pull "$m" || echo "pull of $m failed; will retry on next pod start"
+              done
+              exec sleep 2147483647
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: OLLAMA_HOST, value: "127.0.0.1:11434"}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            {{- include "aqp.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp-puller, mountPath: /tmp}
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ include "aqp.fullname" . }}-ollama
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+        - name: tmp-puller
+          emptyDir: {sizeLimit: 64Mi}
+      {{- with .Values.ollama.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ollama.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.ollama.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aqp.fullname" . }}-ollama
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "ollama") | nindent 4 }}
+spec:
+  ports:
+    - {name: http, port: 11434, targetPort: http, protocol: TCP}
+  selector:
+    {{- include "aqp.selectorLabels" (dict "ctx" . "component" "ollama") | nindent 4 }}
+{{- end }}

@@ -1,0 +1,24 @@
+# Hard risk limits (fractions of NAV). Loaded into aqp.core.schemas.RiskLimits.
+# Changes require code review; agents and decisions can never modify these at runtime.
+default:
+  max_gross: 2.0
+  max_net_abs: 0.10
+  max_position: 0.03
+  max_sector_net_abs: 0.10
+  max_beta_abs: 0.10
+  max_turnover: 0.50
+  target_ann_vol: 0.10
+  max_ann_vol: 0.15
+  max_adv_participation: 0.05
+  min_price: 5.0
+  max_names: 200
+  long_only: false
+
+# Per-strategy overrides (merged over default)
+strategies:
+  long_only_demo:
+    long_only: true
+    max_gross: 1.0
+    max_net_abs: 1.0
+    max_sector_net_abs: 0.35
+    max_beta_abs: 1.5

@@ -40,10 +40,10 @@ def test_library_size_and_metadata() -> None:
     for f in lib:
         assert f.author == "library"
         assert f.description and f.rationale
-        # every expression is valid given a panel with all raw fundamentals
+        # every expression is valid given a panel with the derived PIT fundamentals
         fields = ["adj_close", "close", "volume", "high", "low", "book_to_market",
-                  "shares_outstanding", "net_income", "equity", "total_assets",
-                  "gross_profit", "cfo"]
+                  "shares_outstanding", "market_cap", "earnings_yield", "gross_profitability",
+                  "roe", "asset_growth", "accruals"]
         validate(f.expression, [*fields, "ret_1d", "dollar_volume"])
 
 

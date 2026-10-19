@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (frozen lockfile)
+        run: uv sync --frozen --extra data --extra api
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Mypy
+        run: uv run mypy src
+      - name: Tests (offline)
+        run: >
+          uv run pytest -m "not network and not llm"
+          --cov=aqp --cov-report=term-missing --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+
+  helm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Policy files in chart match config/
+        run: |
+          for f in limits llm decisions; do
+            diff -u "config/$f.yaml" "deploy/helm/aqp/files/$f.yaml"
+          done
+      - name: Lint
+        run: |
+          helm lint deploy/helm/aqp
+          helm lint deploy/helm/aqp -f deploy/helm/aqp/values-local.yaml
+          helm lint deploy/helm/aqp -f deploy/helm/aqp/values-oci.yaml
+      - name: Template (default, local, oci)
+        run: |
+          helm template aqp deploy/helm/aqp > /dev/null
+          helm template aqp deploy/helm/aqp -f deploy/helm/aqp/values-local.yaml > /dev/null
+          helm template aqp deploy/helm/aqp -f deploy/helm/aqp/values-oci.yaml > /dev/null
+      - name: Template with external DB and object store
+        run: >
+          helm template aqp deploy/helm/aqp
+          --set postgresql.enabled=false --set externalDatabase.url=postgresql+psycopg://u:p@h:5432/d
+          --set minio.enabled=false --set externalObjectStore.storeUrl=s3://b/store
+          --set externalObjectStore.endpointUrl=https://example.invalid
+          --set externalObjectStore.accessKeyId=x --set externalObjectStore.secretAccessKey=y > /dev/null
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build multi-arch (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,96 @@
+{{- if .Values.dbInit.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "aqp.fullname" . }}-db-init
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "db-init") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.dbInit.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.dbInit.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "aqp.selectorLabels" (dict "ctx" . "component" "db-init") | nindent 8 }}
+        aqp.io/client: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "aqp.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "aqp.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: db-init
+          image: {{ include "aqp.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["db", "init"]
+          env:
+            {{- include "aqp.env" . | nindent 12 }}
+          envFrom:
+            {{- include "aqp.envFrom" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.dbInit.resources | nindent 12 }}
+          securityContext:
+            {{- include "aqp.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "aqp.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "aqp.volumes" . | nindent 8 }}
+{{- end }}
+{{- if .Values.minio.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "aqp.fullname" . }}-minio-init
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "minio-init") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "aqp.selectorLabels" (dict "ctx" . "component" "minio-init") | nindent 8 }}
+        aqp.io/client: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "aqp.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      securityContext:
+        {{- include "aqp.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: mc
+          image: "{{ .Values.minio.mcImage.repository }}:{{ .Values.minio.mcImage.tag }}"
+          imagePullPolicy: {{ .Values.minio.mcImage.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              mc --config-dir /tmp/.mc alias set local "http://{{ include "aqp.fullname" . }}-minio:9000" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
+              mc --config-dir /tmp/.mc mb --ignore-existing "local/{{ .Values.minio.bucket }}"
+          envFrom:
+            {{- include "aqp.envFrom" . | nindent 12 }}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            {{- include "aqp.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+{{- end }}

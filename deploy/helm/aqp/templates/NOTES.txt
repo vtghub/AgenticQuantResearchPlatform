@@ -1,0 +1,36 @@
+AQP {{ .Chart.AppVersion }} installed as "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+API:
+{{- if .Values.ingress.enabled }}
+  {{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+  {{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aqp.fullname" . }}-api 8000:{{ .Values.service.port }}
+  curl http://127.0.0.1:8000/readyz
+{{- end }}
+
+Scheduled jobs (UTC): {{ range $n, $j := .Values.cronjobs }}{{ if $j.enabled }}{{ $n }} ({{ $j.schedule }}) {{ end }}{{ end }}
+  Run one now:  kubectl -n {{ .Release.Namespace }} create job --from=cronjob/{{ include "aqp.fullname" . }}-ingest manual-ingest-$(date +%s)
+
+SAFETY: AQP_REQUIRE_ORDER_APPROVAL={{ .Values.app.requireOrderApproval }}; broker={{ .Values.app.broker }}.
+{{- if .Values.app.requireOrderApproval }}
+  Rebalance only creates PENDING_APPROVAL order batches; a human must approve them.
+{{- else }}
+  WARNING: order approval is DISABLED. Re-enable it unless you fully understand the risk.
+{{- end }}
+{{- if ne .Values.app.broker "sim" }}
+  The Alpaca adapter is paper-trading only.
+{{- end }}
+{{- if .Values.ollama.enabled }}
+
+Ollama is pulling models ({{ join ", " .Values.ollama.models }}) in the background:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "aqp.fullname" . }}-ollama -c model-puller -f
+{{- end }}
+{{- if not .Values.existingSecret }}
+
+Secrets live in Secret/{{ include "aqp.secretName" . }}. Retrieve generated passwords with:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "aqp.secretName" . }} -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d
+{{- end }}
+
+`aqp db init` runs as a post-install/post-upgrade hook Job ({{ include "aqp.fullname" . }}-db-init).

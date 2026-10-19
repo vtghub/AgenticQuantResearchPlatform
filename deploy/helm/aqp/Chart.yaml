@@ -1,0 +1,11 @@
+apiVersion: v2
+name: aqp
+description: Agentic Quant Research Platform - API, scheduled jobs, Ollama, and optional in-cluster Postgres/MinIO
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+keywords: [quant, research, fastapi, ollama]
+home: https://github.com/OWNER/AgenticQuantResearchPlatform
+sources:
+  - https://github.com/OWNER/AgenticQuantResearchPlatform

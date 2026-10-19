@@ -2,8 +2,10 @@
 
 Sign convention: higher value => higher expected return, so "bad" characteristics
 (size, asset growth, accruals, volatility, ...) carry a leading minus.
-Raw fundamentals use the field names produced by the EDGAR source
-(``net_income``, ``equity``, ``total_assets``, ``gross_profit``, ``cfo``).
+Fundamental factors use the point-in-time *derived* fields produced by
+``aqp.data.fundamentals.align_fundamentals_pit`` (``book_to_market``,
+``earnings_yield``, ``gross_profitability``, ``roe``, ``asset_growth``,
+``accruals``, ``market_cap``), so ratios are computed once, consistently.
 """
 
 from __future__ import annotations
@@ -31,13 +33,13 @@ _LIBRARY: tuple[FactorSpec, ...] = (
     _f("value_btm", "rank(book_to_market)", FactorFamily.VALUE,
        "Book-to-market ratio.",
        "Cheap stocks earn a risk premium or are mispriced relative to fundamentals."),
-    _f("earnings_yield", "rank(net_income / market_cap)", FactorFamily.VALUE,
+    _f("earnings_yield", "rank(earnings_yield)", FactorFamily.VALUE,
        "Net income over market capitalisation.",
        "Earnings-based valuation; high yield signals cheap earnings power."),
-    _f("gross_profitability", "rank(gross_profit / total_assets)", FactorFamily.QUALITY,
+    _f("gross_profitability", "rank(gross_profitability)", FactorFamily.QUALITY,
        "Gross profit over total assets (Novy-Marx).",
        "Productive firms are under-priced relative to their cash-generating ability."),
-    _f("roe_quality", "rank(net_income / equity)", FactorFamily.QUALITY,
+    _f("roe_quality", "rank(roe)", FactorFamily.QUALITY,
        "Return on equity.",
        "Profitable firms with high returns on capital tend to keep outperforming."),
     _f("low_vol_63", "-rank(ts_std(ret_1d, 63))", FactorFamily.LOW_VOL,
@@ -51,11 +53,11 @@ _LIBRARY: tuple[FactorSpec, ...] = (
        FactorFamily.LIQUIDITY,
        "Amihud illiquidity: mean |return| per dollar traded over 21 days.",
        "Investors demand compensation for holding hard-to-trade securities."),
-    _f("asset_growth", "-rank(pct_change(total_assets, 252))", FactorFamily.GROWTH,
+    _f("asset_growth", "-rank(asset_growth)", FactorFamily.GROWTH,
        "Negative one-year growth in total assets.",
        "Aggressive balance-sheet expansion is followed by low returns "
        "(empire building, over-investment)."),
-    _f("accruals", "-rank((net_income - cfo) / total_assets)", FactorFamily.QUALITY,
+    _f("accruals", "-rank(accruals)", FactorFamily.QUALITY,
        "Negative scaled accruals (net income minus operating cash flow).",
        "High accruals indicate lower earnings quality that investors over-value (Sloan)."),
     _f("max_effect", "-rank(ts_max(ret_1d, 21))", FactorFamily.OTHER,

@@ -1,0 +1,101 @@
+# Oracle Cloud Always Free OKE (Ampere A1, ARM64; free tier = 4 OCPU / 24 GB total across nodes).
+#   helm upgrade --install aqp deploy/helm/aqp -n aqp --create-namespace \
+#     -f deploy/helm/aqp/values-oci.yaml --set-file config.limits=config/limits.yaml
+#
+# Resource budget (REQUESTS at steady state; system pods use ~0.3 OCPU / 1 GiB of the 4 / 24):
+#   ollama 2.0 CPU / 8 Gi | api 0.5 / 1 Gi | postgres 0.25 / 0.5 Gi | minio 0.1 / 0.25 Gi
+#   = 2.85 CPU / 9.75 Gi.  Worst case adds ingest + rebalance jobs overlapping (0.5 CPU / 2 Gi) -> 3.35 / 11.75 Gi,
+#   or the weekly research job (0.5 / 2 Gi). Total stays under ~3.5 OCPU / 20 Gi. Limits may burst above requests.
+
+image:
+  repository: ghcr.io/OWNER/aqp      # multi-arch image; OCIR alternative: <region>.ocir.io/<tenancy-namespace>/aqp
+  tag: ""                            # Chart.appVersion
+  pullPolicy: IfNotPresent
+# Private GHCR/OCIR: kubectl -n aqp create secret docker-registry regcred --docker-server=... and uncomment
+# imagePullSecrets: [{name: regcred}]
+
+app:
+  env: prod
+  logLevel: INFO
+  requireOrderApproval: true          # do not change
+  broker: sim
+
+api:
+  replicaCount: 1
+  nodeSelector: {kubernetes.io/arch: arm64}
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {cpu: "1", memory: 2Gi}
+  autoscaling:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false
+  # Use OCI Flexible LB (free: 1 x 10 Mbps) via an ingress controller, or keep ClusterIP + port-forward.
+
+ingress:
+  enabled: false
+  # className: nginx
+  # annotations: {cert-manager.io/cluster-issuer: letsencrypt}
+
+ollama:
+  enabled: true
+  nodeSelector: {kubernetes.io/arch: arm64}
+  models: ["llama3.2", "qwen2.5:7b"]
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits: {cpu: "3", memory: 12Gi}
+  persistence:
+    size: 30Gi
+    storageClass: oci-bv              # OKE block volume (min 50 GB each; free tier = 200 GB total)
+
+postgresql:
+  enabled: true                       # set false and use externalDatabase for a managed free Postgres (Neon/Supabase)
+  nodeSelector: {kubernetes.io/arch: arm64}
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  persistence: {size: 50Gi, storageClass: oci-bv}
+  # auth.password: set via --set postgresql.auth.password=... or leave empty for a random one
+
+# externalDatabase:
+#   url: "postgresql+psycopg://USER:PASSWORD@HOST:5432/DB?sslmode=require"   # prefer existingSecret
+
+# Prefer OCI Object Storage (S3 compatibility API; 20 GB free) over in-cluster MinIO.
+# Create "Customer Secret Keys" for your user, then pass them via an existing Secret (recommended):
+#   kubectl -n aqp create secret generic aqp-secrets \
+#     --from-literal=AQP_DB_URL=... --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=... \
+#     --from-literal=POSTGRES_PASSWORD=...
+minio:
+  enabled: true                       # set false to switch to OCI Object Storage below
+  nodeSelector: {kubernetes.io/arch: arm64}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+  persistence: {size: 50Gi, storageClass: oci-bv}
+
+# externalObjectStore:
+#   storeUrl: s3://aqp-bucket/store
+#   endpointUrl: https://<NAMESPACE>.compat.objectstorage.<REGION>.oraclecloud.com
+#   region: <REGION>                  # e.g. us-ashburn-1
+#   accessKeyId: ""                   # use existingSecret instead of values
+
+# existingSecret: aqp-secrets
+
+cronjobs:
+  ingest:
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+  rebalance:
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "1", memory: 2Gi}
+  research:
+    resources:
+      requests: {cpu: 500m, memory: 2Gi}
+      limits: {cpu: "1500m", memory: 4Gi}
+
+dbInit:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}

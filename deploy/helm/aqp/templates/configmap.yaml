@@ -1,0 +1,19 @@
+{{- /* Policy YAML. Values override the bundled copies in files/. The ollama_base_url key of llm.yaml is rewritten to the in-cluster Ollama service. */ -}}
+{{- $llm := default (.Files.Get "files/llm.yaml") .Values.config.llm -}}
+{{- $ollama := include "aqp.ollamaUrl" . -}}
+{{- if $ollama }}
+{{- $llm = regexReplaceAll "(?m)^ollama_base_url:.*$" $llm (printf "ollama_base_url: %q" $ollama) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aqp.configMapName" . }}
+  labels:
+    {{- include "aqp.labels" (dict "ctx" . "component" "config") | nindent 4 }}
+data:
+  limits.yaml: |
+    {{- default (.Files.Get "files/limits.yaml") .Values.config.limits | nindent 4 }}
+  llm.yaml: |
+    {{- $llm | nindent 4 }}
+  decisions.yaml: |
+    {{- default (.Files.Get "files/decisions.yaml") .Values.config.decisions | nindent 4 }}
