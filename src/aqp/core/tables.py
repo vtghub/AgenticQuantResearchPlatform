@@ -15,6 +15,7 @@ TABLE_MODULES = (
     "aqp.execution.store",
     "aqp.decisions.store",
     "aqp.agents.store",
+    "aqp.orchestration.strategies",
 )
 
 for _mod in TABLE_MODULES:
