@@ -52,6 +52,7 @@ class Settings(BaseSettings):
 
     # Broker
     broker: Literal["sim", "alpaca_paper"] = "sim"
+    sim_initial_cash: float = 1_000_000.0
     alpaca_api_key: SecretStr | None = None
     alpaca_secret_key: SecretStr | None = None
 

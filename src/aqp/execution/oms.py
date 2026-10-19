@@ -44,7 +44,9 @@ ALLOWED_TRANSITIONS: dict[BatchStatus, frozenset[BatchStatus]] = {
     BatchStatus.FAILED: frozenset(),
 }
 
-_TERMINAL_ORDER = {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED}
+_TERMINAL_ORDER = {
+    OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.REJECTED,
+}
 
 
 def _round_down_to_lot(shares: float, lot_size: int) -> int:

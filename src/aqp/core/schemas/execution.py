@@ -26,6 +26,7 @@ class OrderStatus(StrEnum):
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
     CANCELLED = "cancelled"
+    EXPIRED = "expired"  # e.g. unfilled opening-auction order
     REJECTED = "rejected"
 
 

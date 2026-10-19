@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from aqp.core.schemas.base import Contract
 
@@ -31,6 +31,12 @@ class RiskLimits(Contract):
     min_price: float = Field(default=5.0, ge=0)
     max_names: int = Field(default=200, ge=1)
     long_only: bool = False
+
+    @model_validator(mode="after")
+    def _vol_order(self) -> RiskLimits:
+        if self.target_ann_vol > self.max_ann_vol:
+            raise ValueError("target_ann_vol must not exceed max_ann_vol")
+        return self
 
 
 class LimitBreach(Contract):
