@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pandas as pd
 
 from aqp.core.errors import DataError
 from aqp.core.interfaces import (
+    PRICE_COLUMNS,
     FundamentalsSource,
     MacroSource,
     PriceSource,
@@ -18,11 +19,19 @@ from aqp.core.logging import get_logger
 from aqp.core.panel import PanelData
 from aqp.data.catalog import Catalog, frame_checksum
 from aqp.data.fundamentals import align_fundamentals_pit
-from aqp.data.quality import QualityReport, run_price_checks
+from aqp.data.quality import QualityReport, quality_gate
 from aqp.data.sources.fred import DEFAULT_SERIES
 from aqp.data.store import ParquetStore
 
 log = get_logger(__name__)
+
+OVERLAP = pd.offsets.BDay(5)  # re-pull this much history to catch late corrections
+
+
+def _now() -> datetime:
+    """Naive UTC now (patched in tests)."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
 
 _PRICE_FIELDS = ["open", "high", "low", "close", "adj_close", "volume"]
 
@@ -64,42 +73,126 @@ class IngestService:
             m = self.store.read_membership(start, end)
         return sorted(m["symbol"].unique())
 
+    # --------------------------------------------------------- incremental plan
+    @staticmethod
+    def _plan(
+        keys: Sequence[str], stored_max: pd.Series, start: date, end: date, full_refresh: bool
+    ) -> dict[pd.Timestamp, list[str]]:
+        """Group keys by the start date to fetch from (keys already covered up to ``end`` skip).
+
+        Incremental: ``max(start, stored_max - 5 business days)`` so late corrections to the
+        most recent bars are re-pulled; keys with no stored data fetch from ``start``.
+        """
+        s0, e0 = pd.Timestamp(start), pd.Timestamp(end)
+        plan: dict[pd.Timestamp, list[str]] = {}
+        for k in keys:
+            last = None if full_refresh or k not in stored_max.index else stored_max[k]
+            if last is None or pd.isna(last):
+                frm = s0
+            elif last >= e0:
+                continue  # nothing missing
+            else:
+                frm = max(s0, last - OVERLAP)
+            plan.setdefault(frm, []).append(k)
+        return plan
+
     # ----------------------------------------------------------------- prices
     def ingest_prices(
-        self, start: date, end: date, symbols: Sequence[str] | None = None
+        self,
+        start: date,
+        end: date,
+        symbols: Sequence[str] | None = None,
+        full_refresh: bool = False,
     ) -> QualityReport:
+        """Fetch only missing ranges per symbol, gate on quality, store the clean rows.
+
+        Hard-issue rows are dropped (counts in the report and catalog); warnings are stored.
+        Only forward extension is incremental: to backfill before a symbol's stored history
+        use ``full_refresh=True``.
+        """
         syms = list(symbols) if symbols is not None else self._universe_symbols(start, end)
-        df = self.price_source.fetch_prices(syms, start, end)
-        report = run_price_checks(df)
+        stored = pd.Series(dtype="datetime64[ns]")
+        if not full_refresh:
+            stored = self.store.max_dates("prices")
+        plan = self._plan(syms, stored, start, end, full_refresh)
+        frames = [
+            self.price_source.fetch_prices(group, frm.date(), end)
+            for frm, group in sorted(plan.items())
+        ]
+        frames = [f for f in frames if not f.empty]
+        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=PRICE_COLUMNS)
+        clean, report = quality_gate(df)
         for issue in report.issues[:50]:
             log.warning("quality.issue", **issue.model_dump())
-        log.info("ingest.prices", rows=len(df), passed=report.passed, summary=report.summary)
-        self.store.write_prices(df)
-        years = pd.to_datetime(df["date"]).dt.year
-        for year, chunk in df.groupby(years):
+        log.info("ingest.prices", fetched=len(df), stored=len(clean), dropped=report.n_dropped,
+                 skipped_symbols=len(syms) - sum(len(g) for g in plan.values()),
+                 passed=report.passed, summary=report.summary)
+        if report.n_dropped and self.catalog is not None:
+            counts = pd.DataFrame(
+                {"check": list(report.dropped), "n": list(report.dropped.values())}
+            )
+            self.catalog.record("prices_rejected", f"{start}:{end}", report.n_dropped,
+                                frame_checksum(counts), self.price_source.name)
+        if clean.empty:
+            return report
+        self.store.write_prices(clean)
+        years = pd.to_datetime(clean["date"]).dt.year
+        for year, chunk in clean.groupby(years):
             self._record("prices", str(year), chunk, self.price_source.name)
         return report
 
     # ----------------------------------------------------------- fundamentals
-    def ingest_fundamentals(self, symbols: Sequence[str] | None = None) -> int:
+    def ingest_fundamentals(
+        self, symbols: Sequence[str] | None = None, force: bool = False
+    ) -> int:
+        """Refetch each symbol at most once per (UTC) day, tracked in the catalog.
+
+        Without a catalog there is no timestamp to consult, so every call fetches.
+        """
         if symbols is None:
             m = self.store.read_membership()
             if m.empty:
                 raise DataError("no symbols given and no membership stored; ingest_universe first")
             symbols = sorted(m["symbol"].unique())
-        df = self.fundamentals_source.fetch_fundamentals(list(symbols))
+        today = _now().date()
+        todo = [
+            s for s in symbols
+            if force or self.catalog is None or not self._fetched_today(s, today)
+        ]
+        if not todo:
+            log.info("ingest.fundamentals.skipped", symbols=len(symbols))
+            return 0
+        df = self.fundamentals_source.fetch_fundamentals(todo)
         n = self.store.write_fundamentals(df)
-        self._record("fundamentals", "all", df, self.fundamentals_source.name)
-        log.info("ingest.fundamentals", rows=n)
+        for s in todo:
+            self._record("fundamentals", s, df[df["symbol"] == s], self.fundamentals_source.name)
+        log.info("ingest.fundamentals", rows=n, symbols=len(todo))
         return n
+
+    def _fetched_today(self, symbol: str, today: date) -> bool:
+        assert self.catalog is not None
+        last = self.catalog.latest("fundamentals", symbol)
+        return last is not None and last.ingested_at.date() == today
 
     # ------------------------------------------------------------------ macro
     def ingest_macro(
-        self, start: date, end: date, series: Sequence[str] = DEFAULT_SERIES
+        self,
+        start: date,
+        end: date,
+        series: Sequence[str] = DEFAULT_SERIES,
+        full_refresh: bool = False,
     ) -> int:
-        wide = self.macro_source.fetch_series(list(series), start, end)
-        n = self.store.write_macro(wide)
-        self._record("macro", f"{start}:{end}", wide, self.macro_source.name)
+        """Incremental per series (same overlap rule as prices); returns rows written."""
+        stored = pd.Series(dtype="datetime64[ns]") if full_refresh else (
+            self.store.max_dates("macro", "series"))
+        plan = self._plan(list(series), stored, start, end, full_refresh)
+        n = 0
+        for frm, group in sorted(plan.items()):
+            wide = self.macro_source.fetch_series(group, frm.date(), end)
+            if wide.empty:
+                continue
+            n += self.store.write_macro(wide)
+            self._record("macro", f"{frm.date()}:{end}", wide, self.macro_source.name)
         return n
 
     # ------------------------------------------------------------------ loads

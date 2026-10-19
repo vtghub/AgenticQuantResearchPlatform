@@ -37,6 +37,8 @@ class QualityReport(BaseModel):
     n_rows: int
     issues: list[QualityIssue] = Field(default_factory=list)
     summary: dict[str, int] = Field(default_factory=dict)
+    n_dropped: int = 0  # rows rejected by the quality gate (never stored)
+    dropped: dict[str, int] = Field(default_factory=dict)  # hard-issue check -> rows dropped
 
 
 def _d(ts: Any) -> str:
@@ -149,6 +151,49 @@ def run_price_checks(
         summary[i.check] = summary.get(i.check, 0) + 1
     passed = not any(i.severity == "error" for i in issues)
     return QualityReport(passed=passed, n_rows=n, issues=issues, summary=summary)
+
+
+def quality_gate(prices_long: pd.DataFrame) -> tuple[pd.DataFrame, QualityReport]:
+    """Drop rows with HARD issues and return ``(clean_rows, report)``.
+
+    Hard: duplicate (date, symbol) (last kept), non-positive prices, high < low, close
+    outside [low, high]. Warnings (jumps, stale runs, NaN rate) are evaluated on the clean
+    rows and kept in the report; those rows are stored. ``report.passed`` is False when any
+    hard issue was found (and dropped).
+    """
+    if prices_long.empty:
+        return prices_long, run_price_checks(prices_long)
+    raw = run_price_checks(prices_long)
+    df = prices_long.drop_duplicates(["date", "symbol"], keep="last")
+    tol = 1e-4
+    masks = {
+        "non_positive_price": (df[_PX] <= 0).any(axis=1),
+        "high_lt_low": df["high"] < df["low"] * (1 - tol),
+        "close_outside_range": (df["close"] > df["high"] * (1 + tol))
+        | (df["close"] < df["low"] * (1 - tol)),
+    }
+    bad = pd.Series(False, index=df.index)
+    dropped = {"duplicate_rows": len(prices_long) - len(df)}
+    for name, m in masks.items():  # each row is attributed to the first check it fails
+        dropped[name] = int((m & ~bad).sum())
+        bad |= m
+    clean = df[~bad]
+    dropped = {k: v for k, v in dropped.items() if v}
+    soft = run_price_checks(clean)
+    issues = [i for i in raw.issues if i.severity == "error"] + [
+        i for i in soft.issues if i.severity != "error"
+    ]
+    summary: dict[str, int] = {}
+    for i in issues:
+        summary[i.check] = summary.get(i.check, 0) + 1
+    n_dropped = len(prices_long) - len(clean)
+    if n_dropped:
+        log.warning("quality.rows_dropped", n_dropped=n_dropped, **dropped)
+    report = QualityReport(
+        passed=raw.passed, n_rows=len(prices_long), issues=issues, summary=summary,
+        n_dropped=n_dropped, dropped=dropped,
+    )
+    return clean.reset_index(drop=True), report
 
 
 def jump_candidates(
