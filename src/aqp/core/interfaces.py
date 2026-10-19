@@ -4,13 +4,14 @@ consumers depend only on these, so any adapter can be swapped by config.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Protocol, TypeVar, runtime_checkable
 
 import pandas as pd
 from pydantic import BaseModel
 
+from aqp.core.panel import PanelData
 from aqp.core.schemas import (
     AccountSnapshot,
     DecisionRequest,
@@ -20,6 +21,16 @@ from aqp.core.schemas import (
 )
 
 T = TypeVar("T", bound=BaseModel)
+
+# ------------------------------------------------------------ construction
+WeightFn = Callable[[pd.Timestamp, pd.Series, pd.Series, PanelData], pd.Series]
+"""Portfolio construction hook used by the backtest engine (and live rebalance).
+
+Args: (as_of, alpha cross-section on as_of [index=symbols in universe],
+previous weights [index=symbols, may be empty], panel sliced to <= as_of).
+Returns target weights (fraction of NAV, signed) indexed by symbol. Must not
+look at data after ``as_of``.
+"""
 
 # --------------------------------------------------------------------- data
 PRICE_COLUMNS = ["date", "symbol", "open", "high", "low", "close", "adj_close", "volume"]

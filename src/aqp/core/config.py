@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     decisions_enabled: bool = True
     llm_daily_budget_usd: float = 0.0  # 0 = free models only; paid calls are refused
 
+    # Decision providers (opt-in; skipped when keys are absent)
+    jev_api_key: SecretStr | None = None
+    jev_base_url: str = "https://api.typesafe.ai/v1"
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    ollama_base_url: str = "http://localhost:11434"
+
     # Broker
     broker: Literal["sim", "alpaca_paper"] = "sim"
     alpaca_api_key: SecretStr | None = None
