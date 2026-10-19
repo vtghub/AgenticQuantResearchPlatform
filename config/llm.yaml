@@ -1,0 +1,35 @@
+# Runtime LLM routing (free models by default). Model ids use LiteLLM naming.
+# Tiers: reasoning (hypotheses, critique, planning), coding (DSL/spec generation), light (triage, summaries).
+tiers:
+  reasoning:
+    models: ["ollama/qwen2.5:14b", "gemini/gemini-2.0-flash", "groq/llama-3.3-70b-versatile", "ollama/llama3.2"]
+    temperature: 0.4
+    max_tokens: 4096
+  coding:
+    models: ["ollama/qwen2.5-coder:7b", "gemini/gemini-2.0-flash", "ollama/llama3.2"]
+    temperature: 0.1
+    max_tokens: 2048
+  light:
+    models: ["ollama/llama3.2", "groq/llama-3.1-8b-instant"]
+    temperature: 0.0
+    max_tokens: 1024
+
+# Agent -> tier, plus loop guards
+agents:
+  research:   {tier: reasoning, max_steps: 8,  max_retries: 2}
+  critic:     {tier: reasoning, max_steps: 4,  max_retries: 2}
+  signal:     {tier: coding,    max_steps: 6,  max_retries: 2}
+  risk:       {tier: reasoning, max_steps: 4,  max_retries: 1}
+  reporting:  {tier: light,     max_steps: 2,  max_retries: 1}
+  data_triage: {tier: light,    max_steps: 2,  max_retries: 1}
+  supervisor: {tier: reasoning, max_steps: 6,  max_retries: 1}
+
+# Requests per minute for free API tiers (token bucket per provider)
+rate_limits:
+  gemini: 10
+  groq: 25
+  openrouter: 15
+  ollama: 1000
+
+ollama_base_url: "http://localhost:11434"
+cache_responses: true

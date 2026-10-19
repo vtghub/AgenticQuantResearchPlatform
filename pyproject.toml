@@ -1,0 +1,94 @@
+[project]
+name = "aqp"
+version = "0.1.0"
+description = "Agentic Quant Research Platform: factor research, backtesting, portfolio construction and paper execution with LLM agents and typed decisions."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "pyarrow>=16",
+    "scipy>=1.13",
+    "statsmodels>=0.14",
+    "scikit-learn>=1.5",
+    "cvxpy>=1.5",
+    "clarabel>=0.9",
+    "duckdb>=1.0",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    "structlog>=24.1",
+    "sqlalchemy>=2.0",
+    "typer>=0.12",
+    "tenacity>=8.3",
+]
+
+[project.optional-dependencies]
+data = ["yfinance>=0.2.40", "lxml>=5.2", "html5lib>=1.1"]
+agents = ["litellm>=1.40", "pydantic-ai-slim[openai]>=0.4"]
+api = ["fastapi>=0.111", "uvicorn[standard]>=0.30", "prometheus-client>=0.20"]
+orchestration = ["prefect>=3.0"]
+tracking = ["mlflow-skinny>=2.14"]
+broker = ["alpaca-py>=0.30"]
+s3 = ["s3fs>=2024.6"]
+postgres = ["psycopg[binary]>=3.2"]
+telemetry = ["opentelemetry-sdk>=1.25", "opentelemetry-exporter-otlp>=1.25"]
+all = ["aqp[data,agents,api,orchestration,tracking,broker,s3,postgres,telemetry]"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "hypothesis>=6.100",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pandas-stubs>=2.2",
+    "types-pyyaml>=6.0",
+    "respx>=0.21",
+]
+
+[project.scripts]
+aqp = "aqp.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aqp"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "SIM", "RUF", "PL", "NPY", "PD002"]
+ignore = ["PLR0913", "PLR2004", "S101", "PLR0911", "PLR0912", "N803", "N806", "RUF001", "RUF002", "RUF003", "N818", "PLC0415", "PLW0603"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR", "N"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+warn_unused_ignores = false
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "network: requires internet access (skipped in CI by default)",
+    "llm: requires a running LLM backend (Ollama or API)",
+    "slow: long-running test",
+]
+filterwarnings = ["ignore::DeprecationWarning"]

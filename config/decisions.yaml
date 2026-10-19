@@ -1,0 +1,71 @@
+# Typed decision registry. Each decision type picks a provider chain and policy thresholds.
+# Providers: rule (deterministic heuristic, always available), local (Ollama), jev, openai_decisions.
+# jev / openai_decisions are opt-in (need AQP_JEV_API_KEY / OPENAI_API_KEY) and are skipped when unavailable.
+defaults:
+  providers: [local, rule]
+  act_threshold: 0.80     # p >= act -> ACT
+  reject_threshold: 0.20  # p <= reject -> REJECT; otherwise ESCALATE
+
+types:
+  data.price_jump_is_error:
+    kind: predicate
+    question: "Is this daily price move more likely a data error than a genuine market event?"
+    providers: [rule, local]
+  data.source_conflict_winner:
+    kind: choice
+    options: [primary, secondary, neither]
+    question: "Two sources disagree on this value. Which should be trusted?"
+  factor.economically_plausible:
+    kind: predicate
+    question: "Is there a credible economic rationale for this factor to predict returns?"
+  factor.family:
+    kind: choice
+    options: [value, momentum, reversal, quality, low_vol, size, liquidity, growth, macro, other]
+    question: "Which factor family does this expression belong to?"
+  factor.novelty:
+    kind: score
+    scale: [0, 1]
+    question: "How novel is this factor relative to the existing registry?"
+  critic.lookahead_risk:
+    kind: predicate
+    question: "Does this factor or backtest likely use information not available at decision time?"
+    act_threshold: 0.95   # high bar to auto-clear
+  backtest.overfit_risk:
+    kind: score
+    scale: [0, 1]
+    question: "Given trial count, deflated Sharpe and fold dispersion, how likely is this result overfit?"
+    providers: [rule, local]
+  signal.blend_method:
+    kind: choice
+    options: [equal, ic_weighted, ridge]
+    question: "Which factor blending method best suits this factor set?"
+    providers: [rule, local]
+  risk.regime:
+    kind: choice
+    options: [risk_on, neutral, risk_off, crisis]
+    question: "What is the current market regime given these macro and volatility features?"
+    providers: [rule, local]
+  portfolio.risk_aversion_bucket:
+    kind: choice
+    options: [low, medium, high]
+    question: "Which risk-aversion bucket fits the current regime?"
+    providers: [rule]
+  execution.escalate_batch:
+    kind: predicate
+    question: "Should this order batch be escalated for extra human scrutiny?"
+    providers: [rule, local]
+    act_threshold: 0.5    # escalate generously
+  execution.fill_anomaly:
+    kind: predicate
+    question: "Is this fill anomalous versus the reference price and recent volatility?"
+    providers: [rule]
+  orchestration.route_task:
+    kind: choice
+    options: [decision_only, light_llm, reasoning_llm, skip]
+    question: "What is the cheapest adequate handler for this task?"
+    providers: [rule, local]
+  reporting.alert_severity:
+    kind: score
+    scale: [1, 5]
+    question: "How severe is this alert?"
+    providers: [rule, local]
