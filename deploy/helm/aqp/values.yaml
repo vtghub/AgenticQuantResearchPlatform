@@ -4,7 +4,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 image:
-  repository: ghcr.io/OWNER/aqp
+  repository: ghcr.io/vtghub/aqp
   tag: ""                     # defaults to Chart.appVersion
   pullPolicy: IfNotPresent
 imagePullSecrets: []          # e.g. [{name: ghcr-pull}] for a private GHCR/OCIR repo

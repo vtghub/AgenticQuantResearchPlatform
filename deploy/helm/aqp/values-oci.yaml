@@ -8,7 +8,7 @@
 #   or the weekly research job (0.5 / 2 Gi). Total stays under ~3.5 OCPU / 20 Gi. Limits may burst above requests.
 
 image:
-  repository: ghcr.io/OWNER/aqp      # multi-arch image; OCIR alternative: <region>.ocir.io/<tenancy-namespace>/aqp
+  repository: ghcr.io/vtghub/aqp      # multi-arch image; OCIR alternative: <region>.ocir.io/<tenancy-namespace>/aqp
   tag: ""                            # Chart.appVersion
   pullPolicy: IfNotPresent
 # Private GHCR/OCIR: kubectl -n aqp create secret docker-registry regcred --docker-server=... and uncomment

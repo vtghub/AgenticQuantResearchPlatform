@@ -140,4 +140,4 @@ Rollback: `helm rollback aqp`. Policy files: edit `config/*.yaml`, run `make hel
 
 `ci.yml` on push/PR: `uv sync --frozen`, ruff, mypy, pytest (`-m "not network and not llm"`, coverage), helm lint/template for all values files,
 multi-arch buildx (no push). `release.yml` on tag `v*`: pushes `ghcr.io/<owner>/aqp:<version>` (amd64+arm64, SBOM + provenance) and the chart to `oci://ghcr.io/<owner>/charts`.
-Replace `OWNER` in `values.yaml`, `values-oci.yaml`, the Dockerfile label and `.env.example` (the release workflow substitutes it automatically for the packaged chart).
+Images are published to `ghcr.io/vtghub/aqp` by the release workflow (it substitutes the repository owner automatically, so forks work too).
