@@ -17,12 +17,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from aqp.agents.agents import FUNDAMENTAL_FIELDS, feasible_families
+from aqp.agents.base import Tool
 from aqp.agents.schemas import (
     CriticInput,
     FactorProposal,
@@ -31,6 +33,7 @@ from aqp.agents.schemas import (
     SignalInput,
     SupervisorInput,
 )
+from aqp.backtest import run_backtest
 from aqp.core.errors import AQPError, DSLError
 from aqp.core.logging import get_logger
 from aqp.core.panel import PanelData
@@ -133,7 +136,7 @@ class ResearchCycle:
         report = ResearchReport(in_sample_end=ins.dates[-1].date(), themes=[], factors=[],
                                 candidates=[])
         self._seed_library(ins, report)
-        report.themes = self._plan(max_themes, report)
+        report.themes = self._plan(max_themes, ins, report)
         for theme in report.themes:
             for proposal in self._propose(theme, n_proposals, ins, report):
                 report.factors.append(self._vet(proposal, ins, report))
@@ -160,7 +163,7 @@ class ResearchCycle:
                                                 list(ev.notes), ev.ic_tstat_nw))
 
     # -------------------------------------------------------------- plan
-    def _plan(self, max_themes: int, report: ResearchReport) -> list[str]:
+    def _plan(self, max_themes: int, ins: PanelData, report: ResearchReport) -> list[str]:
         reg = self.p.factor_registry
         all_f = reg.list()
         stats = {
@@ -172,7 +175,9 @@ class ResearchCycle:
         rejected = [{"name": f.name, "family": f.family.value}
                     for f in all_f if f.status == FactorStatus.REJECTED][-20:]
         res = self.p.supervisor_agent.run(SupervisorInput(
-            registry_stats=stats, recent_outcomes=rejected, max_themes=max_themes))
+            registry_stats=stats, recent_outcomes=rejected, max_themes=max_themes,
+            available_fields=ins.available_fields,
+            feasible_families=feasible_families(ins.available_fields)))
         report.agent_runs.append(res.record.id)
         if res.ok and res.output is not None:
             return [t.theme for t in res.output.themes][:max_themes]
@@ -192,10 +197,15 @@ class ResearchCycle:
                 name=f.name, expression=f.expression, family=f.family.value,
                 status=f.status.value, ic_mean=ev.ic_mean if ev else None,
                 ic_tstat=ev.ic_tstat_nw if ev else None, passed=ev.passed if ev else None))
-        rejected = [{"expression": f.expression, "reason": "rejected"}
-                    for f in reg.list(FactorStatus.REJECTED) if f.author.startswith("agent")]
+        rejected = []
+        for f in reg.list(FactorStatus.REJECTED):
+            if f.author.startswith("agent"):
+                ev = reg.latest_evaluation(f.name)
+                reason = "; ".join(ev.notes) if ev and ev.notes else "failed gates"
+                rejected.append({"expression": f.expression, "reason": reason[:300]})
         res = self.p.research_agent.run(ResearchInput(
             theme=theme, n_proposals=n, available_fields=ins.available_fields,
+            fundamental_fields=sorted(FUNDAMENTAL_FIELDS & set(ins.available_fields)),
             operator_catalog=describe_operators(), existing_factors=summaries,
             rejected_attempts=rejected[-15:]))
         report.agent_runs.append(res.record.id)
@@ -268,7 +278,7 @@ class ResearchCycle:
         values = {f.name: evaluate(f.expression, ins) for f in cands}
         evals = {f.name: reg.latest_evaluation(f.name) for f in cands}
         corr = _corr_matrix(values)
-        spec = self._signal_spec(name, cands, evals, corr, report)
+        spec = self._signal_spec(name, cands, evals, corr, report, ins=ins, values=values)
         report.signal = spec
         alpha = build_signal(spec, {k: values[k] for k in spec.factors}, ins).alpha
         cfg = BacktestConfig(start=ins.dates[0].date(), end=ins.dates[-1].date(),
@@ -292,12 +302,15 @@ class ResearchCycle:
 
     def _signal_spec(self, name: str, cands: list[FactorSpec],
                      evals: dict[str, FactorEvaluation | None],
-                     corr: dict[str, dict[str, float]], report: ResearchReport) -> SignalSpec:
+                     corr: dict[str, dict[str, float]], report: ResearchReport, *,
+                     ins: PanelData, values: dict[str, pd.DataFrame]) -> SignalSpec:
         summaries = [FactorSummary(name=f.name, expression=f.expression, family=f.family.value,
                                    status=f.status.value,
                                    ic_mean=(e.ic_mean if (e := evals[f.name]) else None),
                                    ic_tstat=(e.ic_tstat_nw if e else None)) for f in cands]
-        res = self.p.signal_agent.run(SignalInput(candidates=summaries, correlations=corr))
+        agent = self.p.signal_agent
+        agent.set_tools(self._signal_tools(ins, values, evals, corr))
+        res = agent.run(SignalInput(candidates=summaries, correlations=corr))
         report.agent_runs.append(res.record.id)
         if res.ok and res.output is not None:
             o = res.output
@@ -320,6 +333,49 @@ class ResearchCycle:
         report.notes.append(f"signal agent unavailable; deterministic blend ({weighting})")
         return SignalSpec(name=name, factors=chosen, weighting=weighting or "equal")  # type: ignore[arg-type]
 
+    def _signal_tools(self, ins: PanelData, values: dict[str, pd.DataFrame],
+                      evals: dict[str, FactorEvaluation | None],
+                      corr: dict[str, dict[str, float]]) -> list[Tool]:
+        """Deterministic, in-sample-only tools for the signal agent. Every quick backtest
+        is recorded as a trial, so tool use is paid for in the Deflated Sharpe."""
+
+        def stats(a: _FactorArg) -> dict[str, Any]:
+            ev = evals.get(a.name)
+            if ev is None:
+                return {"error": f"unknown factor {a.name}; candidates: {sorted(evals)}"}
+            return {"ic_mean": ev.ic_mean, "ic_tstat": ev.ic_tstat_nw, "icir": ev.icir,
+                    "ic_decay": ev.ic_decay, "long_short_sharpe": ev.long_short_sharpe,
+                    "turnover": ev.turnover, "coverage": ev.avg_coverage}
+
+        def correlation(a: _PairArg) -> dict[str, Any]:
+            return {"corr": corr.get(a.a, {}).get(a.b)}
+
+        def backtest(a: _BlendArg) -> dict[str, Any]:
+            unknown = [f for f in a.factors if f not in values]
+            if unknown:
+                return {"error": f"unknown factors {unknown}; candidates: {sorted(values)}"}
+            spec = SignalSpec(name="tool_probe", factors=a.factors, weighting=a.weighting)
+            alpha = build_signal(spec, {k: values[k] for k in a.factors}, ins).alpha
+            cfg = BacktestConfig(start=ins.dates[0].date(), end=ins.dates[-1].date(),
+                                 rebalance="W", n_folds=1)
+            res = run_backtest(alpha, ins, cfg, strategy="tool_probe").result
+            self.p.trials.record_screen(FAMILY, f"probe:{'+'.join(a.factors)}",
+                                        res.metrics.sharpe, res.metrics.n_days)
+            m = res.metrics
+            return {"sharpe_net": round(m.sharpe, 3), "ann_vol": round(m.ann_vol, 4),
+                    "max_drawdown": round(m.max_drawdown, 4),
+                    "avg_turnover": round(m.avg_turnover, 3),
+                    "note": "in-sample, net of costs; each call counts as a trial"}
+
+        return [
+            Tool("factor_stats", "In-sample IC statistics for one candidate factor",
+                 _FactorArg, stats),
+            Tool("factor_correlation", "Mean cross-sectional rank correlation of two factors",
+                 _PairArg, correlation),
+            Tool("backtest_blend", "Quick in-sample backtest (net of costs) of a blend; "
+                 "use sparingly, every call is a multiple-testing trial", _BlendArg, backtest),
+        ]
+
     # ----------------------------------------------------------- helpers
     def _evaluate(self, spec: FactorSpec, ins: PanelData) -> FactorEvaluation:
         ev = evaluate_factor(spec, ins).evaluation
@@ -334,6 +390,20 @@ class ResearchCycle:
             self.p.factor_registry.update_status(name, status, reason)
         except RegistryError as exc:
             log.warning("research.status_skip", factor=name, status=status, error=str(exc))
+
+
+class _FactorArg(BaseModel):
+    name: str
+
+
+class _PairArg(BaseModel):
+    a: str
+    b: str
+
+
+class _BlendArg(BaseModel):
+    factors: list[str] = Field(min_length=1, max_length=8)
+    weighting: Literal["equal", "ic_weighted", "ridge"] = "equal"
 
 
 def _corr_matrix(values: dict[str, pd.DataFrame],

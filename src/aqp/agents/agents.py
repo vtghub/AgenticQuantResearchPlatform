@@ -31,6 +31,25 @@ from aqp.llm.router import LLMRouter
 
 ExpressionValidator = Callable[[str], str | None]  # returns error message or None
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+_IDENT = re.compile(r"[a-z_][a-z0-9_]*")
+
+#: Families whose economic story is about fundamentals; a factor labelled with one
+#: of these must actually use a fundamental field (caught a live mislabel: price-only
+#: expressions sold as "growth").
+FUNDAMENTAL_FAMILIES = frozenset({"value", "quality", "growth"})
+FUNDAMENTAL_FIELDS = frozenset({
+    "book_to_market", "earnings_yield", "gross_profitability", "roe", "asset_growth",
+    "accruals", "market_cap", "shares_outstanding",
+})
+
+
+def feasible_families(fields: list[str]) -> list[str]:
+    """Families that can be expressed with these fields."""
+    from aqp.core.schemas import FactorFamily
+
+    has_fund = bool(FUNDAMENTAL_FIELDS & set(fields))
+    return [f.value for f in FactorFamily
+            if has_fund or f.value not in FUNDAMENTAL_FAMILIES | {"size", "macro"}]
 
 
 def _dump(obj: object) -> str:
@@ -55,7 +74,10 @@ class ResearchAgent(Agent[ResearchInput, ResearchOutput]):
         return (
             f"Research theme: {inp.theme}\n"
             f"Propose exactly {inp.n_proposals} NEW cross-sectional equity factors.\n\n"
-            f"Available data fields: {', '.join(inp.available_fields)}\n\n"
+            f"Available data fields: {', '.join(inp.available_fields)}\n"
+            f"Fundamental fields among them: {', '.join(inp.fundamental_fields) or 'NONE'}\n"
+            "Families value/quality/growth REQUIRE a fundamental field; price/volume-only "
+            "ideas must be labelled momentum, reversal, low_vol, liquidity or other.\n\n"
             f"DSL operators:\n{inp.operator_catalog}\n\n"
             f"Existing factors (do not duplicate):\n" + ("\n".join(existing) or "(none)") +
             "\n\nPreviously rejected attempts (learn from the reasons):\n" +
@@ -80,6 +102,12 @@ class ResearchAgent(Agent[ResearchInput, ResearchOutput]):
             err = self.validate_expression(p.expression)
             if err:
                 problems.append(f"'{p.name}': invalid expression `{p.expression}`: {err}")
+            used = set(_IDENT.findall(p.expression))
+            if p.family.value in FUNDAMENTAL_FAMILIES and not used & FUNDAMENTAL_FIELDS:
+                problems.append(
+                    f"'{p.name}': family '{p.family.value}' requires a fundamental field "
+                    f"({', '.join(inp.fundamental_fields) or 'none available'}); a price/volume-"
+                    "only factor must be labelled momentum, reversal, low_vol, liquidity or other")
             if len(p.rationale.split()) < 5:
                 problems.append(f"'{p.name}': rationale must explain the economic mechanism")
         return problems
@@ -155,6 +183,8 @@ class RiskAgent(Agent[RiskInput, RiskReport]):
                 f"Portfolio: {_dump(inp.portfolio_summary)}\n"
                 f"Limit breaches: {_dump(inp.breaches)}\n"
                 f"Regime probabilities: {_dump(inp.regime)}\n"
+                f"Risk limits and targets (compare against these numbers): "
+                f"{_dump(inp.limits)}\n"
                 f"Risk decomposition: {_dump(inp.risk_decomposition)}")
 
     def check(self, out: RiskReport, inp: RiskInput) -> list[str]:
@@ -190,13 +220,24 @@ class SupervisorAgent(Agent[SupervisorInput, ResearchPlan]):
 
     def render(self, inp: SupervisorInput) -> str:
         return (f"Plan the next research cycle (at most {inp.max_themes} themes).\n"
+                f"Available data fields: {', '.join(inp.available_fields) or 'unknown'}\n"
+                f"Families feasible with these fields: "
+                f"{', '.join(inp.feasible_families) or 'any'}\n"
                 f"Registry: {_dump(inp.registry_stats)}\n"
                 f"Recent outcomes: {_dump(inp.recent_outcomes)}\nBudget: {inp.budget_note}")
 
     def check(self, out: ResearchPlan, inp: SupervisorInput) -> list[str]:
+        problems = []
         if len(out.themes) > inp.max_themes:
-            return [f"at most {inp.max_themes} themes allowed"]
-        return []
+            problems.append(f"at most {inp.max_themes} themes allowed")
+        if inp.feasible_families:
+            infeasible = sorted(FUNDAMENTAL_FAMILIES - set(inp.feasible_families))
+            for t in out.themes:
+                hit = [f for f in infeasible if f in t.theme.lower()]
+                if hit:
+                    problems.append(f"theme '{t.theme}' needs {hit} data that is not available; "
+                                    f"choose from {inp.feasible_families}")
+        return problems
 
 
 __all__ = [

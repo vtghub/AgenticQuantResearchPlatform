@@ -196,6 +196,10 @@ class ToolAgent(Agent[In, Out]):
         super().__init__(router, enabled=enabled, recorder=recorder)
         self._tools = {t.name: t for t in tools}
 
+    def set_tools(self, tools: list[Tool]) -> None:
+        """Replace the tool set (tools are usually bound to per-run data)."""
+        self._tools = {t.name: t for t in tools}
+
     def _step_model(self) -> type[BaseModel]:
         # ``tool`` is a free string (not a Literal of registered names) on purpose: a
         # hallucinated tool name should come back as an ERROR observation the model can

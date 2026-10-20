@@ -25,6 +25,7 @@ class ResearchInput(BaseModel):
     theme: str = Field(description="Research direction from the supervisor or a human")
     n_proposals: int = Field(default=3, ge=1, le=10)
     available_fields: list[str]
+    fundamental_fields: list[str] = Field(default_factory=list)  # subset of available_fields
     operator_catalog: str
     existing_factors: list[FactorSummary] = Field(default_factory=list)
     rejected_attempts: list[dict[str, str]] = Field(default_factory=list)  # {expression, reason}
@@ -87,6 +88,7 @@ class RiskInput(BaseModel):
     portfolio_summary: dict[str, Any]  # gross, net, vol, beta, top positions, sector nets
     breaches: list[dict[str, Any]] = Field(default_factory=list)
     regime: dict[str, float] = Field(default_factory=dict)  # decision-layer choice probs
+    limits: dict[str, Any] = Field(default_factory=dict)  # RiskLimits incl. vol target
     risk_decomposition: dict[str, float] = Field(default_factory=dict)
 
 
@@ -128,6 +130,8 @@ class TriageOutput(BaseModel):
 # ---------------------------------------------------------------- supervisor
 class SupervisorInput(BaseModel):
     registry_stats: dict[str, Any]
+    available_fields: list[str] = Field(default_factory=list)
+    feasible_families: list[str] = Field(default_factory=list)
     recent_outcomes: list[dict[str, Any]] = Field(default_factory=list)
     budget_note: str = "free models only"
     max_themes: int = Field(default=3, ge=1, le=10)

@@ -145,7 +145,7 @@ class RebalancePipeline:
             strategy=strategy, as_of=ts.date().isoformat(),
             portfolio_summary=_summary(target, panel),
             breaches=[b.model_dump(mode="json") for b in target.risk_check.breaches],
-            regime=report.regime))
+            regime=report.regime, limits=limits.model_dump(mode="json")))
         report.risk_review = review.output
         if review.output and review.output.recommend_human_review \
                 and batch.status.value == "pending_approval":
