@@ -141,3 +141,31 @@ Rollback: `helm rollback aqp`. Policy files: edit `config/*.yaml`, run `make hel
 `ci.yml` on push/PR: `uv sync --frozen`, ruff, mypy, pytest (`-m "not network and not llm"`, coverage), helm lint/template for all values files,
 multi-arch buildx (no push). `release.yml` on tag `v*`: pushes `ghcr.io/<owner>/aqp:<version>` (amd64+arm64, SBOM + provenance) and the chart to `oci://ghcr.io/<owner>/charts`.
 Images are published to `ghcr.io/vtghub/aqp` by the release workflow (it substitutes the repository owner automatically, so forks work too).
+
+## Running locally on Windows (no containers)
+
+`scripts/run_daily.ps1` is the single entry point used by three user-level Windows scheduled tasks
+(no admin rights; they run while you are logged on and catch up after sleep via *start when available*):
+
+| Task | Schedule (local time) | What it does |
+|---|---|---|
+| `AQP Daily` | Mon–Fri 17:30 | incremental ingest (prices, fundamentals, macro), then one rebalance per **ACTIVE** strategy. Skips a strategy whose previous batch still awaits approval; skips everything if ingest fails. |
+| `AQP Research` | Sat 09:00 | agentic research cycle (local Ollama models); saves **DRAFT** strategies only |
+| `AQP API` | at logon | HTTP API on `127.0.0.1:8000` (no authentication; loopback only) |
+
+Configuration lives in the git-ignored `.env` (SQLite at `var/aqp.sqlite`, Parquet at `var/data`, logs in
+`var/logs/<job>_<date>.log`, reports in `var/data/reports/`). SEC requires a real contact email in
+`AQP_SEC_USER_AGENT` or EDGAR returns 403.
+
+Nothing is traded automatically. The scripts never activate a strategy and never approve or submit an order:
+
+```bash
+aqp strategy list                                   # DRAFT strategies from research
+aqp strategy activate NAME --approver human:you     # you decide what may trade
+aqp orders list --status pending_approval           # batches created by the daily job
+aqp orders show BATCH_ID
+aqp orders approve BATCH_ID --approver human:you    # then: aqp orders submit BATCH_ID; aqp orders reconcile
+```
+
+Manage the schedule with `Get-ScheduledTask "AQP *"`, `Start-ScheduledTask "AQP Daily"`,
+`Disable-ScheduledTask "AQP Daily"`.
