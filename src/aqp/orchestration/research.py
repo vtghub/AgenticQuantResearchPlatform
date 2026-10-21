@@ -202,12 +202,12 @@ class ResearchCycle:
             if f.author.startswith("agent"):
                 ev = reg.latest_evaluation(f.name)
                 reason = "; ".join(ev.notes) if ev and ev.notes else "failed gates"
-                rejected.append({"expression": f.expression, "reason": reason[:300]})
+                rejected.append({"expression": f.expression, "reason": reason[:120]})
         res = self.p.research_agent.run(ResearchInput(
             theme=theme, n_proposals=n, available_fields=ins.available_fields,
             fundamental_fields=sorted(FUNDAMENTAL_FIELDS & set(ins.available_fields)),
             operator_catalog=describe_operators(), existing_factors=summaries,
-            rejected_attempts=rejected[-15:]))
+            rejected_attempts=rejected[-8:]))
         report.agent_runs.append(res.record.id)
         if not res.ok or res.output is None:
             report.notes.append(f"research agent produced nothing for '{theme}' "
@@ -359,8 +359,9 @@ class ResearchCycle:
             cfg = BacktestConfig(start=ins.dates[0].date(), end=ins.dates[-1].date(),
                                  rebalance="W", n_folds=1)
             res = run_backtest(alpha, ins, cfg, strategy="tool_probe").result
-            self.p.trials.record_screen(FAMILY, f"probe:{'+'.join(a.factors)}",
-                                        res.metrics.sharpe, res.metrics.n_days)
+            probe = f"probe:{'+'.join(sorted(a.factors))}:{a.weighting}"
+            self.p.trials.record_screen(FAMILY, probe, res.metrics.sharpe, res.metrics.n_days,
+                                        key=probe)
             m = res.metrics
             return {"sharpe_net": round(m.sharpe, 3), "ann_vol": round(m.ann_vol, 4),
                     "max_drawdown": round(m.max_drawdown, 4),
@@ -381,7 +382,8 @@ class ResearchCycle:
         ev = evaluate_factor(spec, ins).evaluation
         self.p.factor_registry.add_evaluation(ev)
         self.p.trials.record_screen(FAMILY, spec.name, ev.long_short_sharpe, ev.n_dates,
-                                    {"expression": spec.expression, "passed": ev.passed})
+                                    {"expression": spec.expression, "passed": ev.passed},
+                                    key=f"{spec.name}:{spec.expression_hash}")
         self._set_status(spec.name, FactorStatus.EVALUATED, "evaluated in-sample")
         return ev
 

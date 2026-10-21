@@ -69,8 +69,15 @@ class ResearchAgent(Agent[ResearchInput, ResearchOutput]):
         self.validate_expression = validate_expression
 
     def render(self, inp: ResearchInput) -> str:
-        existing = [f"{f.name}: {f.expression} [{f.status}, IC={f.ic_mean}, t={f.ic_tstat}]"
-                    for f in inp.existing_factors]
+        # Compact on purpose: small local models slow down sharply with long prompts. Only
+        # candidates carry their statistics; the rest need just name, formula and status so
+        # the model can avoid duplicating them.
+        existing = [
+            f"{f.name}: {f.expression} [{f.status}"
+            + (f", t={f.ic_tstat:.1f}" if f.status == "candidate" and f.ic_tstat is not None
+               else "") + "]"
+            for f in inp.existing_factors
+        ]
         return (
             f"Research theme: {inp.theme}\n"
             f"Propose exactly {inp.n_proposals} NEW cross-sectional equity factors.\n\n"

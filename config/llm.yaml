@@ -35,3 +35,5 @@ rate_limits:
 
 ollama_base_url: "http://localhost:11434"
 cache_responses: true
+request_timeout_s: 600     # CPU-only 7B models need minutes for long prompts
+ollama_num_ctx: 8192       # Ollama truncates prompts beyond its context window; keep generous

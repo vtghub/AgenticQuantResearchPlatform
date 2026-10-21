@@ -29,6 +29,11 @@ class LLMConfig(BaseModel):
     rate_limits: dict[str, float] = Field(default_factory=dict)  # requests/minute per provider
     ollama_base_url: str = "http://localhost:11434"
     cache_responses: bool = True
+    # CPU inference of a 7B model with a multi-thousand-token prompt can take minutes.
+    request_timeout_s: float = Field(default=600.0, gt=0)
+    # Ollama silently truncates prompts beyond its context window (default 2-4k tokens),
+    # which would cut off the instructions/schema; keep this above the longest prompt.
+    ollama_num_ctx: int = Field(default=8192, ge=2048)
 
     def tier(self, name: str) -> TierConfig:
         try:
@@ -48,6 +53,24 @@ class LLMConfig(BaseModel):
 def provider_of(model: str) -> str:
     """LiteLLM model ids are '<provider>/<model>'; bare ids are treated as 'openai'."""
     return model.split("/", 1)[0] if "/" in model else "openai"
+
+
+_CREDENTIAL_ENV: dict[str, tuple[str, ...]] = {
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "groq": ("GROQ_API_KEY",),
+    "openrouter": ("OPENROUTER_API_KEY",),
+}
+
+
+def has_credentials(model: str) -> bool:
+    """False when a hosted free-tier provider's API key is not in the environment.
+
+    Local providers (Ollama) and providers we do not track need no check here.
+    """
+    import os
+
+    envs = _CREDENTIAL_ENV.get(provider_of(model))
+    return envs is None or any(os.environ.get(e) for e in envs)
 
 
 def is_free(model: str) -> bool:

@@ -34,7 +34,7 @@ from pydantic import BaseModel, ValidationError
 from aqp.core.errors import BudgetExceeded, LLMError
 from aqp.core.logging import get_logger
 from aqp.llm.cache import ResponseCache, cache_key
-from aqp.llm.config import LLMConfig, is_free, provider_of
+from aqp.llm.config import LLMConfig, has_credentials, is_free, provider_of
 from aqp.llm.ratelimit import RateLimiter
 
 log = get_logger(__name__)
@@ -141,7 +141,8 @@ def schema_instructions(output_type: type[BaseModel]) -> str:
 
 
 def litellm_completion(*, model: str, messages: list[Message], response_format: dict[str, Any],
-                       temperature: float, max_tokens: int, api_base: str | None) -> Completion:
+                       temperature: float, max_tokens: int, api_base: str | None,
+                       timeout_s: float = 600.0, num_ctx: int | None = None) -> Completion:
     """Default transport via LiteLLM (installed with ``aqp[agents]``)."""
     try:
         import litellm
@@ -154,10 +155,13 @@ def litellm_completion(*, model: str, messages: list[Message], response_format: 
         "temperature": temperature,
         "max_tokens": max_tokens,
         "response_format": response_format,
-        "timeout": 180,
+        "timeout": timeout_s,
     }
-    if api_base and provider_of(model).startswith("ollama"):
-        kwargs["api_base"] = api_base
+    if provider_of(model).startswith("ollama"):
+        if api_base:
+            kwargs["api_base"] = api_base
+        if num_ctx:
+            kwargs["num_ctx"] = num_ctx
     resp = litellm.completion(**kwargs)
     content = resp.choices[0].message.content or ""
     usage = getattr(resp, "usage", None)
@@ -184,8 +188,10 @@ class LLMRouter:
         cache: ResponseCache | None = None,
         limiter: RateLimiter | None = None,
         budget: BudgetTracker | None = None,
+        check_credentials: bool = False,
     ) -> None:
         self.config = config
+        self.check_credentials = check_credentials
         self._complete = completion_fn
         self.cache = cache if config.cache_responses else None
         self.limiter = limiter or RateLimiter(config.rate_limits)
@@ -221,6 +227,9 @@ class LLMRouter:
                 refused_for_budget += 1
                 meta.errors.append(f"{model}: refused (paid model, no budget)")
                 continue
+            if self.check_credentials and not has_credentials(model):
+                meta.errors.append(f"{model}: skipped (no API key configured)")
+                continue
             if not self.limiter.acquire(provider_of(model)):
                 meta.errors.append(f"{model}: rate limit wait exceeded")
                 continue
@@ -236,6 +245,8 @@ class LLMRouter:
                             model=model, messages=msgs, response_format=response_format,
                             temperature=tier_cfg.temperature, max_tokens=tier_cfg.max_tokens,
                             api_base=self.config.ollama_base_url,
+                            timeout_s=self.config.request_timeout_s,
+                            num_ctx=self.config.ollama_num_ctx,
                         )
                     except LLMError:
                         raise
@@ -281,9 +292,18 @@ def default_router() -> LLMRouter:
     from aqp.llm.config import load_llm_config
 
     settings = get_settings()
+    # Provider keys (GEMINI_API_KEY, ...) are unprefixed and read by LiteLLM from the process
+    # environment, which pydantic-settings does not populate from .env; load them here.
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(override=False)
+    except ImportError:  # pragma: no cover - python-dotenv ships with litellm
+        pass
     cfg = load_llm_config(settings)
     return LLMRouter(
         cfg,
         cache=ResponseCache(settings.data_dir / "cache" / "llm"),
         budget=BudgetTracker(settings.llm_daily_budget_usd),
+        check_credentials=True,
     )

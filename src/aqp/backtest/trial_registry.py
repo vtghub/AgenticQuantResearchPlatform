@@ -14,6 +14,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from aqp.core.db import Base
 from aqp.core.schemas import BacktestResult, utcnow
 
+SCREEN_TAG = "screen"
+
 
 class BacktestTrial(Base):
     __tablename__ = "backtest_trials"
@@ -56,23 +58,59 @@ class TrialRegistry:
         return row.id
 
     def record_screen(self, family: str, name: str, sharpe: float, n_obs: int,
-                      payload: dict[str, object] | None = None) -> str:
+                      payload: dict[str, object] | None = None, *,
+                      key: str | None = None) -> str:
         """Record a non-backtest trial (e.g. a factor screen) for multiple-testing counts.
 
         Every hypothesis looked at counts toward the Deflated Sharpe of whatever is
         finally selected, not just full backtests. ``sharpe`` should be the screen's
         annualised Sharpe (e.g. the factor's long-short Sharpe).
+
+        ``key`` identifies the *hypothesis* (e.g. factor name + expression hash). Looking
+        at the same hypothesis again, such as re-screening a library factor each research
+        cycle, is not a new trial: with a key already recorded in this family the call is a
+        no-op that returns the existing id.
         """
+        tag = f"{SCREEN_TAG}:{key}" if key else SCREEN_TAG
+        if key:
+            with Session(self.engine) as s:
+                existing = s.scalar(select(BacktestTrial.id).where(
+                    BacktestTrial.family == family, BacktestTrial.config_hash == tag))
+            if existing:
+                return str(existing)
         trial_id = f"screen_{uuid.uuid4().hex[:16]}"
         row = BacktestTrial(
             id=trial_id, family=family, strategy=name,
-            config_hash="screen", sharpe=float(sharpe), n_obs=int(n_obs),
+            config_hash=tag, sharpe=float(sharpe), n_obs=int(n_obs),
             created_at=utcnow(), result_json=payload or {},
         )
         with Session(self.engine) as s:
             s.add(row)
             s.commit()
         return trial_id
+
+    def consolidate_screens(self, family: str) -> int:
+        """Delete duplicate *legacy* screen rows (same hypothesis name), keeping the earliest.
+
+        Before keyed screens existed every research cycle re-recorded the same library
+        factors, inflating N. Returns the number of rows removed.
+        """
+        with Session(self.engine) as s:
+            rows = s.execute(
+                select(BacktestTrial.id, BacktestTrial.strategy)
+                .where(BacktestTrial.family == family,
+                       BacktestTrial.config_hash == SCREEN_TAG)
+                .order_by(BacktestTrial.created_at)).all()
+            seen: set[str] = set()
+            drop: list[str] = []
+            for tid, name in rows:
+                if name in seen:
+                    drop.append(tid)
+                seen.add(name)
+            for tid in drop:
+                s.delete(s.get(BacktestTrial, tid))
+            s.commit()
+        return len(drop)
 
     def n_trials(self, family: str) -> int:
         with Session(self.engine) as s:
@@ -84,9 +122,9 @@ class TrialRegistry:
         """Trial Sharpes; ``kind`` = "all" | "backtest" (excludes screens) | "screen"."""
         stmt = select(BacktestTrial.sharpe).where(BacktestTrial.family == family)
         if kind == "backtest":
-            stmt = stmt.where(BacktestTrial.config_hash != "screen")
+            stmt = stmt.where(~BacktestTrial.config_hash.startswith(SCREEN_TAG))
         elif kind == "screen":
-            stmt = stmt.where(BacktestTrial.config_hash == "screen")
+            stmt = stmt.where(BacktestTrial.config_hash.startswith(SCREEN_TAG))
         with Session(self.engine) as s:
             rows = s.scalars(stmt).all()
         return [float(x) for x in rows]
