@@ -31,8 +31,21 @@ def local() -> LocalLLMProvider:
 
 # ------------------------------------------------------------------ local
 def test_local_model_from_llm_yaml() -> None:
+    # config/llm.yaml: decision_tier=reasoning -> first ollama model of the reasoning tier
     p = LocalLLMProvider(base_url=OLLAMA)
-    assert p.name == "local:llama3.2"
+    assert p.name == "local:qwen2.5:14b"
+
+
+def test_decision_tier_defaults_to_light(tmp_path) -> None:
+    from aqp.core.config import Settings
+    from aqp.decisions.adapters.local import decision_model
+
+    tiers = ("tiers:\n  light: {models: ['ollama/tiny']}\n"
+             "  reasoning: {models: ['groq/x', 'ollama/big']}\n")
+    (tmp_path / "llm.yaml").write_text(tiers)
+    assert decision_model(Settings(config_dir=tmp_path)) == "tiny"
+    (tmp_path / "llm.yaml").write_text("decision_tier: reasoning\n" + tiers)
+    assert decision_model(Settings(config_dir=tmp_path)) == "big"
 
 
 @respx.mock

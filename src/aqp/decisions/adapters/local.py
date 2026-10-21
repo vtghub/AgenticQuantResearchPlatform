@@ -25,10 +25,16 @@ DEFAULT_MODEL = "llama3.2"
 AVAILABILITY_TTL_S = 60.0
 
 
-def light_tier_model(settings: Settings) -> str:
-    """First ``ollama/...`` model of the ``light`` tier in config/llm.yaml (prefix stripped)."""
+def decision_model(settings: Settings) -> str:
+    """First ``ollama/...`` model of the decision tier in config/llm.yaml (prefix stripped).
+
+    The tier is ``decision_tier`` (default ``light``). Most typed decisions are answered by
+    rules; the few that reach an LLM, such as "is there an economic rationale for this
+    factor?", are judgements, so the shipped config points this at the reasoning tier.
+    """
     cfg = settings.load_yaml("llm")
-    models = (cfg.get("tiers", {}).get("light", {}) or {}).get("models", []) or []
+    tier = str(cfg.get("decision_tier") or "light")
+    models = (cfg.get("tiers", {}).get(tier, {}) or {}).get("models", []) or []
     for m in models:
         if isinstance(m, str) and m.startswith("ollama/"):
             return m.removeprefix("ollama/")
@@ -138,11 +144,11 @@ class LocalLLMProvider:
         base_url: str | None = None,
         model: str | None = None,
         client: httpx.Client | None = None,
-        timeout: float = 60.0,
+        timeout: float = 300.0,  # a 14B model on CPU needs a while
     ) -> None:
         s = settings or get_settings()
         self._base = (base_url or s.ollama_base_url).rstrip("/")
-        self.model = model or light_tier_model(s)
+        self.model = model or decision_model(s)
         self.name = f"local:{self.model}"
         self._client = client
         self._timeout = timeout
