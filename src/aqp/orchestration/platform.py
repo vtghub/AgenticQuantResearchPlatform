@@ -139,7 +139,7 @@ def build_platform(
     llm = _default_router(settings) if router is True else (router or None)
     agent_runs = AgentRunStore(engine)
     trials = TrialRegistry(engine)
-    broker = broker or make_broker(settings)
+    broker = broker or make_broker(settings, engine)
     platform = Platform(
         settings=settings,
         engine=engine,

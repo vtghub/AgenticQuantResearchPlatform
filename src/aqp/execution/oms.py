@@ -144,6 +144,10 @@ class OrderManager:
                 f"hard breach {b.limit}: {b.detail}".strip() for b in hard
             ] or ["target risk check failed"]
             log.warning("batch_rejected", batch_id=batch.id, n_hard=len(hard))
+        elif not orders:
+            # Nothing to trade (book already at target): there is nothing for a human to approve,
+            # and an open empty batch would only block the next day's rebalance.
+            batch.status = BatchStatus.COMPLETED
         else:
             batch.status = BatchStatus.PENDING_APPROVAL
         self.store.save_batch(batch)

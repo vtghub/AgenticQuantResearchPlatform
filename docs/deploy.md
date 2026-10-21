@@ -167,5 +167,22 @@ aqp orders show BATCH_ID
 aqp orders approve BATCH_ID --approver human:you    # then: aqp orders submit BATCH_ID; aqp orders reconcile
 ```
 
+### Paper account (`AQP_BROKER=local_paper`)
+
+The local `.env` uses a persistent simulated account stored in the database (`AQP_SIM_INITIAL_CASH`,
+default 100,000). It exists because each CLI command is a separate process; the in-memory `sim` broker
+(tests, `aqp demo`) would forget approved orders between `submit` and `reconcile`.
+
+* Fills use **real stored bars**: an order is a market-on-open order for the next open that is still in
+  the future when you submit (New York clock: submitted before 09:30 ET it can fill that day's open,
+  otherwise the next day's). It fills at that bar's open plus 5 bp slippage and 1 bp commission, once the
+  bar has been ingested. The daily job ingests, then runs `aqp orders reconcile`, which applies the fills.
+* A batch is `SUBMITTED` until its fills land, then `COMPLETED`. While a batch is awaiting approval or
+  unfilled, the daily job skips that strategy's next rebalance so it cannot double-order.
+* A rebalance that needs no trades is recorded as `COMPLETED` with 0 orders (nothing to approve).
+* Symbols that never get another bar (delisted) leave their order open; cancel it manually.
+* `AQP_BROKER=alpaca_paper` (with `AQP_ALPACA_API_KEY` / `AQP_ALPACA_SECRET_KEY`) sends orders to Alpaca's
+  paper environment instead; the adapter refuses any non-paper host.
+
 Manage the schedule with `Get-ScheduledTask "AQP *"`, `Start-ScheduledTask "AQP Daily"`,
 `Disable-ScheduledTask "AQP Daily"`.

@@ -86,6 +86,15 @@ class SimBroker:
             avg = price
         self._positions[symbol] = (new_qty, avg)
 
+    # ------------------------------------------------------------ state (persistence)
+    def load_state(self, cash: float, positions: Mapping[str, tuple[int, float]]) -> None:
+        """Replace cash and positions (used by brokers that persist the account)."""
+        self.cash = float(cash)
+        self._positions = {k: (int(q), float(a)) for k, (q, a) in positions.items() if q != 0}
+
+    def export_state(self) -> tuple[float, dict[str, tuple[int, float]]]:
+        return self.cash, dict(self._positions)
+
     # ---------------------------------------------------------- Broker protocol
     def submit(self, order: Order) -> str:
         existing = self._orders.get(order.id)

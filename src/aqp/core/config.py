@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
 
     # Broker
-    broker: Literal["sim", "alpaca_paper"] = "sim"
+    broker: Literal["sim", "local_paper", "alpaca_paper"] = "sim"
     sim_initial_cash: float = 1_000_000.0
     alpaca_api_key: SecretStr | None = None
     alpaca_secret_key: SecretStr | None = None

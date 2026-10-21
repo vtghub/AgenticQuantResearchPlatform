@@ -13,6 +13,7 @@ TABLE_MODULES = (
     "aqp.factors.registry",
     "aqp.backtest.trial_registry",
     "aqp.execution.store",
+    "aqp.execution.brokers.local_paper",
     "aqp.decisions.store",
     "aqp.agents.store",
     "aqp.orchestration.strategies",

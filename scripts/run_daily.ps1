@@ -46,6 +46,9 @@ switch ($Job) {
         $rc = Run 'ingest' $Aqp "ingest --start $IngestStart"
         if ($rc -ne 0) { Say 'ingest failed; skipping rebalance (stale data must not drive orders)'; exit $rc }
 
+        # apply fills from previously approved batches now that the new session's bar is ingested
+        Run 'reconcile' $Aqp 'orders reconcile' | Out-Null
+
         $state = & $Py (Join-Path $PSScriptRoot 'daily_plan.py') 2>$null
         $active = @($state | Where-Object { $_ -like 'ACTIVE *' } | ForEach-Object { $_.Substring(7) })
         $pending = @($state | Where-Object { $_ -like 'PENDING *' })
