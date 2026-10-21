@@ -4,18 +4,20 @@
  daily     weekdays after the close: incremental ingest, then one rebalance per ACTIVE strategy.
  research  weekly: agentic factor research cycle; saves DRAFT strategies only.
  api       serves the HTTP API on 127.0.0.1:8000 (no authentication; keep it loopback-only).
+ ui        serves the read-only Streamlit dashboard on 127.0.0.1:8501.
 
  Safety: this script never approves, rejects or submits an order and never activates a strategy.
  Rebalances stop at a PENDING_APPROVAL batch; a human approves it with
    aqp orders approve <batch_id> --approver human:<id>
 #>
-param([Parameter(Mandatory)][ValidateSet('daily', 'research', 'api')][string]$Job)
+param([Parameter(Mandatory)][ValidateSet('daily', 'research', 'api', 'ui')][string]$Job)
 
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-$Aqp = Join-Path $Root '.venv\Scripts\aqp.exe'
 $Py = Join-Path $Root '.venv\Scripts\python.exe'
+# `python -m aqp.cli` instead of aqp.exe: a running job must not lock the exe that `uv sync` replaces
+$M = '-m aqp.cli'
 $LogDir = Join-Path $Root 'var\logs'
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 $Log = Join-Path $LogDir ("{0}_{1}.log" -f $Job, (Get-Date -Format 'yyyyMMdd'))
@@ -36,18 +38,20 @@ function Run($label, [string]$exe, [string]$cmdArgs) {
 Get-ChildItem $LogDir -Filter *.log | Where-Object LastWriteTime -lt (Get-Date).AddDays(-30) | Remove-Item -Force
 
 switch ($Job) {
-    'api' { exit (Run 'api' $Aqp 'api --host 127.0.0.1 --port 8000') }
+    'api' { exit (Run 'api' $Py "$M api --host 127.0.0.1 --port 8000") }
+    'ui'  { exit (Run 'ui' $Py "$M ui --host 127.0.0.1 --port 8501") }
     'research' {
-        Run 'db init' $Aqp 'db init' | Out-Null
-        exit (Run 'research' $Aqp 'research')
+        Run 'db init' $Py "$M db init" | Out-Null
+        exit (Run 'research' $Py "$M research")
     }
     'daily' {
-        Run 'db init' $Aqp 'db init' | Out-Null
-        $rc = Run 'ingest' $Aqp "ingest --start $IngestStart"
+        Run 'db init' $Py "$M db init" | Out-Null
+        $rc = Run 'ingest' $Py "$M ingest --start $IngestStart"
         if ($rc -ne 0) { Say 'ingest failed; skipping rebalance (stale data must not drive orders)'; exit $rc }
 
         # apply fills from previously approved batches now that the new session's bar is ingested
-        Run 'reconcile' $Aqp 'orders reconcile' | Out-Null
+        Run 'reconcile' $Py "$M orders reconcile" | Out-Null
+        Run 'account snapshot' $Py "$M account" | Out-Null
 
         $state = & $Py (Join-Path $PSScriptRoot 'daily_plan.py') 2>$null
         $active = @($state | Where-Object { $_ -like 'ACTIVE *' } | ForEach-Object { $_.Substring(7) })
@@ -57,7 +61,7 @@ switch ($Job) {
         foreach ($name in $active) {
             $open = $pending | Where-Object { $_ -like "PENDING $name *" }
             if ($open) { Say "skip ${name}: $($open | Select-Object -First 1) still awaits approval"; continue }
-            $c = Run "rebalance $name" $Aqp "rebalance --strategy $name"
+            $c = Run "rebalance $name" $Py "$M rebalance --strategy $name"
             if ($c -ne 0) { $worst = $c }
         }
         exit $worst

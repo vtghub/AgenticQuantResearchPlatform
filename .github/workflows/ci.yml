@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install (frozen lockfile)
-        run: uv sync --frozen --extra data --extra api
+        run: uv sync --frozen --extra data --extra api --extra agents --extra ui
       - name: Ruff
         run: uv run ruff check src tests
       - name: Mypy

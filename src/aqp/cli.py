@@ -368,6 +368,47 @@ def demo(
     typer.echo(f"fills={res.fills} positions={res.positions}")
 
 
+# ----------------------------------------------------------------------- account / ui
+@app.command()
+@_guard
+def account(snapshot: bool = typer.Option(True, "--snapshot/--no-snapshot",
+                                          help="Record today's snapshot (powers the equity curve)"),
+            as_json: bool = typer.Option(False, "--json")) -> None:
+    """Show the broker account; by default also record today's snapshot."""
+    from aqp.execution.snapshots import record_snapshot
+
+    platform = _platform()
+    acct = platform.broker.account()
+    if snapshot:
+        record_snapshot(platform.engine, acct)
+    if as_json:
+        _emit(acct.model_dump(mode="json"))
+        return
+    longs = sum(1 for p in acct.positions.values() if p.quantity > 0)
+    typer.echo(f"{acct.broker}: cash {acct.cash:,.0f}  equity {acct.equity:,.0f}  "
+               f"positions {len(acct.positions)} ({longs} long / "
+               f"{len(acct.positions) - longs} short)  marked {acct.trading_date}")
+
+
+@app.command()
+def ui(host: str = typer.Option("127.0.0.1", help="Bind address; no authentication, keep loopback"),
+       port: int = typer.Option(8501)) -> None:
+    """Open the read-only Streamlit dashboard (runs, factors, backtests, orders, portfolio)."""
+    import subprocess
+    import sys
+
+    try:
+        import streamlit  # noqa: F401
+    except ImportError:
+        typer.echo("error: the dashboard needs the 'ui' extra: uv sync --extra ui", err=True)
+        raise typer.Exit(1) from None
+    script = Path(__file__).parent / "ui" / "app.py"
+    cmd = [sys.executable, "-m", "streamlit", "run", str(script), "--server.address", host,
+           "--server.port", str(port), "--server.headless", "true",
+           "--browser.gatherUsageStats", "false"]
+    raise typer.Exit(subprocess.call(cmd))  # noqa: S603
+
+
 # ------------------------------------------------------------------------ worker
 @app.command()
 def worker() -> None:
@@ -402,3 +443,7 @@ def worker() -> None:
         rebalance_flow.to_deployment(name="rebalance", cron="30 21 * * 1-5",
                                      parameters={"strategy": "research_blend"}),
     )
+
+
+if __name__ == "__main__":
+    app()

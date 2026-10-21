@@ -152,6 +152,7 @@ Images are published to `ghcr.io/vtghub/aqp` by the release workflow (it substit
 | `AQP Daily` | Mon–Fri 17:30 | incremental ingest (prices, fundamentals, macro), then one rebalance per **ACTIVE** strategy. Skips a strategy whose previous batch still awaits approval; skips everything if ingest fails. |
 | `AQP Research` | Sat 09:00 | agentic research cycle (local Ollama models); saves **DRAFT** strategies only |
 | `AQP API` | at logon | HTTP API on `127.0.0.1:8000` (no authentication; loopback only) |
+| `AQP UI` | at logon | read-only Streamlit dashboard on `http://127.0.0.1:8501` (loopback only) |
 
 Configuration lives in the git-ignored `.env` (SQLite at `var/aqp.sqlite`, Parquet at `var/data`, logs in
 `var/logs/<job>_<date>.log`, reports in `var/data/reports/`). SEC requires a real contact email in
@@ -186,3 +187,12 @@ default 100,000). It exists because each CLI command is a separate process; the 
 
 Manage the schedule with `Get-ScheduledTask "AQP *"`, `Start-ScheduledTask "AQP Daily"`,
 `Disable-ScheduledTask "AQP Daily"`.
+
+### Dashboard
+
+`aqp ui` (or the `AQP UI` task) serves a Streamlit dashboard at <http://127.0.0.1:8501>. It is **read-only**: it opens
+SQLite with `mode=ro`, never builds the platform, and approvals stay in the CLI/API. Pages: Overview, Research runs
+(every cycle, its themes, factor outcomes and backtest), Factors (status, t-stat vs long-short Sharpe, evaluation
+history), Backtests & trials (the multiple-testing count, fold Sharpes), Strategies & orders (batches, orders, breaches,
+approvals), Portfolio (equity curve from daily snapshots, positions, fills), Agents & decisions (LLM runs, latency,
+decision outcomes) and Data (coverage and ingest history). Install with `uv sync --extra ui`.

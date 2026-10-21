@@ -95,6 +95,9 @@ uv run aqp rebalance --strategy research_blend
 uv run aqp orders approve <batch_id> --approver human:you
 ```
 
+Dashboard: `uv sync --extra ui && uv run aqp ui` opens a read-only view of runs, factors, backtests,
+orders, the paper portfolio and agent/decision audit at <http://127.0.0.1:8501>.
+
 Deployment (compose, kind, Oracle Cloud Always Free OKE): see [docs/deploy.md](docs/deploy.md).
 Architecture details and agentic practices: [docs/architecture.md](docs/architecture.md).
 Coding conventions: [docs/CONVENTIONS.md](docs/CONVENTIONS.md).

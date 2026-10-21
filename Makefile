@@ -8,14 +8,14 @@ RELEASE      ?= aqp
 CHART        := deploy/helm/aqp
 COMPOSE      := docker compose --env-file .env -f deploy/compose/docker-compose.yml
 
-.PHONY: help install lint typecheck test test-all check compose-up compose-down kind-up kind-down \
+.PHONY: help install lint typecheck test test-all check ui compose-up compose-down kind-up kind-down \
         helm-lint helm-sync-config helm-check-config docker-build demo
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
 install: ## Install dev environment (all extras that CI needs)
-	uv sync --extra data --extra api
+	uv sync --extra data --extra api --extra agents --extra ui
 
 lint: ## Ruff
 	uv run ruff check src tests
@@ -67,6 +67,9 @@ helm-sync-config: ## Copy config/*.yaml into the chart
 
 helm-check-config: ## Fail if chart policy files drifted from config/
 	@for f in limits llm decisions; do diff -q config/$$f.yaml $(CHART)/files/$$f.yaml || exit 1; done
+
+ui: ## Read-only dashboard on http://127.0.0.1:8501
+	uv run aqp ui
 
 demo: ## End-to-end offline demo
 	uv run aqp demo
