@@ -36,6 +36,26 @@ def test_unkeyed_screens_still_each_count(tmp_path) -> None:
     assert reg.n_trials("fam") == 2
 
 
+def test_keyed_look_does_not_double_count_a_legacy_look(tmp_path) -> None:
+    reg = _reg(tmp_path)
+    legacy = reg.record_screen("fam", "mom", 0.4, 250)  # recorded before keys existed
+    assert reg.record_screen("fam", "mom", 0.4, 250, key="mom:abc") == legacy
+    assert reg.n_trials("fam") == 1
+    # and rows already double-counted by that gap are cleaned up
+    reg.record_screen("fam", "rev", 0.1, 250)
+    from sqlalchemy.orm import Session
+
+    from aqp.backtest.trial_registry import BacktestTrial
+
+    with Session(reg.engine) as s:
+        s.add(BacktestTrial(id="dup", family="fam", strategy="rev", config_hash="screen:rev:x",
+                            sharpe=0.1, n_obs=250, result_json={}))
+        s.commit()
+    assert reg.n_trials("fam") == 3
+    assert reg.consolidate_screens("fam") == 1
+    assert reg.n_trials("fam") == 2
+
+
 def test_consolidate_removes_only_legacy_duplicates(tmp_path) -> None:
     reg = _reg(tmp_path)
     for _ in range(3):  # legacy behaviour: same factor re-recorded each cycle

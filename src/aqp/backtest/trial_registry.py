@@ -76,6 +76,11 @@ class TrialRegistry:
             with Session(self.engine) as s:
                 existing = s.scalar(select(BacktestTrial.id).where(
                     BacktestTrial.family == family, BacktestTrial.config_hash == tag))
+                if existing is None:  # a legacy (unkeyed) look at the same named hypothesis
+                    existing = s.scalar(select(BacktestTrial.id).where(
+                        BacktestTrial.family == family,
+                        BacktestTrial.config_hash == SCREEN_TAG,
+                        BacktestTrial.strategy == name))
             if existing:
                 return str(existing)
         trial_id = f"screen_{uuid.uuid4().hex[:16]}"
@@ -107,6 +112,13 @@ class TrialRegistry:
                 if name in seen:
                     drop.append(tid)
                 seen.add(name)
+            # keyed rows that merely repeat an earlier legacy look at the same named hypothesis
+            legacy_names = seen
+            keyed = s.execute(
+                select(BacktestTrial.id, BacktestTrial.strategy)
+                .where(BacktestTrial.family == family,
+                       BacktestTrial.config_hash.startswith(SCREEN_TAG + ":"))).all()
+            drop += [tid for tid, name in keyed if name in legacy_names]
             for tid in drop:
                 s.delete(s.get(BacktestTrial, tid))
             s.commit()
